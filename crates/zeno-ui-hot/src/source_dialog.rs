@@ -464,6 +464,11 @@ impl SourceDialogState {
                                 "Titles and live data {placeholders}",
                             ),
                             ("Color", SourceKind::Color, "Solid background or bar"),
+                            (
+                                "Motion Graphics",
+                                SourceKind::ArxOverlay,
+                                "Live from the Overlay Editor",
+                            ),
                         ],
                     ),
                     (
@@ -590,7 +595,7 @@ impl SourceDialogState {
                     SourceKind::Text => "Text",
                     SourceKind::AudioInput => "Microphone",
                     SourceKind::AudioOutput => "Desktop Audio",
-                    SourceKind::ArxOverlay => "Overlay",
+                    SourceKind::ArxOverlay => "Motion Graphics",
                     SourceKind::Browser => "Web Page",
                 };
                 let title = if is_edit {
@@ -1154,18 +1159,14 @@ impl SourceDialogState {
                                 });
                             }
                             SourceKind::ArxOverlay => {
-                                ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Package (.arx):");
-                                    ui.text_edit_singleline(&mut self.file_path);
-                                    if ui.button("Browse...").clicked() {
-                                        let dialog = rfd::FileDialog::new()
-                                            .add_filter("Zenocast Overlay (.arx)", &["arx"])
-                                            .add_filter("All Files", &["*"]);
-                                        if let Some(path) = dialog.pick_file() {
-                                            self.file_path = path.to_string_lossy().to_string();
-                                        }
-                                    }
-                                });
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Shows the composition from the Overlay Editor, live. \
+                                         Anything you change in the editor (text, layout, \
+                                         keyframes, the playhead) changes on air instantly.",
+                                    )
+                                    .color(TEXT_MUTED),
+                                );
                             }
                         }
 

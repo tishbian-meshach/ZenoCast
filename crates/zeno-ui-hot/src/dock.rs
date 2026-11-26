@@ -35,7 +35,7 @@ pub fn source_kind_icon(kind: crate::project::SourceKind) -> IconKind {
         K::Text => IconKind::Type,
         K::AudioInput => IconKind::Mic,
         K::AudioOutput => IconKind::Speaker,
-        K::ArxOverlay => IconKind::Layers,
+        K::ArxOverlay => IconKind::Sparkles,
         K::Browser => IconKind::Globe,
     }
 }

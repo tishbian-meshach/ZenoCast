@@ -18,6 +18,7 @@ pub mod live_graph;
 pub mod log_viewer;
 pub mod outputs;
 pub mod overlay_control;
+pub mod overlay_live;
 pub mod performance_hud;
 pub mod preferences;
 pub mod project;

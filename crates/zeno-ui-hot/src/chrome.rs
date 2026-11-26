@@ -37,6 +37,7 @@ pub enum ConfirmAction {
     NewProject,
     OpenProject,
     Quit,
+    RestoreAutosave,
 }
 
 /// Chrome-related state owned by the app.
@@ -51,6 +52,8 @@ pub struct ChromeState {
     /// Smoothed compositor frame rate.
     pub render_fps: f32,
     pub quit_confirmed: bool,
+    /// Autosave left behind by a session that did not exit cleanly.
+    pub recovery: Option<PathBuf>,
 }
 
 fn project_fingerprint(project: &crate::project::Project) -> String {
@@ -603,6 +606,13 @@ impl ZenocastApp {
                     "Opening another project will discard the changes to this one.".to_string(),
                     "Discard & Open",
                 ),
+                ConfirmAction::RestoreAutosave => (
+                    "Restore your last session?",
+                    "Zenocast didn't close properly last time. An autosave of your show is \
+                     available."
+                        .to_string(),
+                    "Restore",
+                ),
                 ConfirmAction::Quit => {
                     let mut parts = Vec::new();
                     if self.is_streaming {
@@ -665,7 +675,30 @@ impl ZenocastApp {
                             self.chrome.quit_confirmed = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
+                        ConfirmAction::RestoreAutosave => {
+                            if let Some(path) = self.chrome.recovery.take() {
+                                match crate::project::Project::load_from_file(&path) {
+                                    Ok(project) => {
+                                        self.reset_to_project(project);
+                                        self.chrome.saved_snapshot = Some(String::new());
+                                        self.toasts.success(
+                                            "Session restored",
+                                            Some("Save it to keep the changes".into()),
+                                        );
+                                    }
+                                    Err(e) => self.toasts.error(
+                                        "Could not restore the autosave",
+                                        Some(e.to_string()),
+                                    ),
+                                }
+                            }
+                        }
                     }
+                } else if action == ConfirmAction::RestoreAutosave {
+                    self.chrome.recovery = None;
+                    crate::project::Autosaver::clear_crash_recovery(
+                        &crate::preferences::autosave_dir(),
+                    );
                 }
             }
         }

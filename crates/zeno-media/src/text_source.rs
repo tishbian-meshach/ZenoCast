@@ -3,7 +3,6 @@
 use crate::error::SourceError;
 use crate::source::{Source, SourceKind, SourceProperties, VideoFrame};
 use crate::texture_buffer::DoubleBufferedTexture;
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use wgpu::{Device, Queue};
 use zeno_core::SourceId;
 
@@ -90,85 +89,20 @@ impl TextSource {
 
     /// Rasterises the text with anti-aliased glyphs, shrinking it to fit the box if needed.
     fn rasterize_text(&mut self) {
-        let (w, h) = (self.width as usize, self.height as usize);
-        self.raw_buffer.clear();
-        self.raw_buffer.resize(w * h * 4, 0);
-        if self.text.trim().is_empty() {
-            return;
-        }
-
-        let font = font_for(&self.font_family);
-        let lines: Vec<&str> = self.text.lines().collect();
-        let measure = |px: f32| -> (Vec<f32>, f32, f32) {
-            let sf = font.as_scaled(PxScale::from(px));
-            let widths = lines.iter().map(|l| line_width(&sf, l)).collect();
-            let line_h = sf.height() + sf.line_gap();
-            (widths, line_h, sf.ascent())
+        use zeno_engine::render::fonts::{rasterize_in_box, Align, TextStyle};
+        let style = TextStyle {
+            family: &self.font_family,
+            weight: 400,
+            size_px: self.font_size,
+            color: self.color_rgba,
+            align: match self.align {
+                TextAlign::Left => Align::Left,
+                TextAlign::Center => Align::Center,
+                TextAlign::Right => Align::Right,
+            },
+            ..TextStyle::default()
         };
-
-        let margin = (self.font_size * 0.15).clamp(2.0, 24.0);
-        let avail_w = (w as f32 - 2.0 * margin).max(1.0);
-        let avail_h = (h as f32 - 2.0 * margin).max(1.0);
-        let mut px = self.font_size;
-        let (widths, line_h, _) = measure(px);
-        let widest = widths.iter().copied().fold(0.0_f32, f32::max);
-        let total_h = line_h * lines.len() as f32;
-        let fit = (avail_w / widest.max(1.0))
-            .min(avail_h / total_h.max(1.0))
-            .min(1.0);
-        if fit < 1.0 {
-            px *= fit;
-        }
-        let (widths, line_h, ascent) = measure(px);
-        let sf = font.as_scaled(PxScale::from(px));
-        let total_h = line_h * lines.len() as f32;
-
-        let color = [
-            (self.color_rgba[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (self.color_rgba[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (self.color_rgba[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-        ];
-        let alpha = self.color_rgba[3].clamp(0.0, 1.0);
-
-        let mut baseline = (h as f32 - total_h) / 2.0 + ascent;
-        for (line, lw) in lines.iter().zip(widths) {
-            let mut x = match self.align {
-                TextAlign::Left => margin,
-                TextAlign::Center => (w as f32 - lw) / 2.0,
-                TextAlign::Right => w as f32 - margin - lw,
-            };
-            let mut prev: Option<ab_glyph::GlyphId> = None;
-            for ch in line.chars() {
-                let gid = sf.glyph_id(ch);
-                if let Some(p) = prev {
-                    x += sf.kern(p, gid);
-                }
-                let glyph = gid.with_scale_and_position(px, ab_glyph::point(x, baseline));
-                x += sf.h_advance(gid);
-                prev = Some(gid);
-                let Some(outlined) = font.outline_glyph(glyph) else {
-                    continue;
-                };
-                let bounds = outlined.px_bounds();
-                let buf = &mut self.raw_buffer;
-                outlined.draw(|gx, gy, cov| {
-                    let px_x = bounds.min.x as i32 + gx as i32;
-                    let px_y = bounds.min.y as i32 + gy as i32;
-                    if px_x < 0 || px_y < 0 || px_x as usize >= w || px_y as usize >= h {
-                        return;
-                    }
-                    let o = (px_y as usize * w + px_x as usize) * 4;
-                    let a = (cov.clamp(0.0, 1.0) * alpha * 255.0).round() as u8;
-                    if a > buf[o + 3] {
-                        buf[o] = color[0];
-                        buf[o + 1] = color[1];
-                        buf[o + 2] = color[2];
-                        buf[o + 3] = a;
-                    }
-                });
-            }
-            baseline += line_h;
-        }
+        self.raw_buffer = rasterize_in_box(&self.text, &style, self.width, self.height).rgba;
     }
 }
 
@@ -192,42 +126,7 @@ impl TextAlign {
     }
 }
 
-/// Typeface used when none (or an unknown one) is requested.
-pub const DEFAULT_FONT: &str = "Inter Display Bold";
-
-/// Bundled typefaces available to text sources (SIL Open Font License, see assets/fonts).
-pub const FONT_FAMILIES: &[&str] = &[
-    "Inter",
-    "Inter Medium",
-    "Inter SemiBold",
-    "Inter Display Bold",
-    "Inter Display Black",
-];
-
-fn font_for(family: &str) -> FontRef<'static> {
-    let bytes: &'static [u8] = match family {
-        "Inter" => include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
-        "Inter Medium" => include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
-        "Inter SemiBold" => include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
-        "Inter Display Black" => include_bytes!("../../../assets/fonts/InterDisplay-Black.ttf"),
-        _ => include_bytes!("../../../assets/fonts/InterDisplay-Bold.ttf"),
-    };
-    FontRef::try_from_slice(bytes).expect("bundled font is valid")
-}
-
-fn line_width<F: Font, SF: ScaleFont<F>>(sf: &SF, line: &str) -> f32 {
-    let mut width = 0.0;
-    let mut prev = None;
-    for ch in line.chars() {
-        let gid = sf.glyph_id(ch);
-        if let Some(p) = prev {
-            width += sf.kern(p, gid);
-        }
-        width += sf.h_advance(gid);
-        prev = Some(gid);
-    }
-    width
-}
+pub use zeno_engine::render::fonts::{DEFAULT_FONT, FONT_FAMILIES};
 
 impl Source for TextSource {
     fn id(&self) -> SourceId {

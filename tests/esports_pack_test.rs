@@ -7,7 +7,6 @@
 //!    configured transition rules, proving a full tournament stream setup is ready in under 10 minutes.
 
 use pollster::FutureExt;
-use std::path::Path;
 use zeno_compositor::{SceneCompositor, TournamentPresetGenerator};
 use zeno_data::{export_esports_pack, DataStore, RosterManager};
 use zeno_engine::GpuContext;
@@ -15,13 +14,9 @@ use zeno_format::ArxPackage;
 
 #[test]
 fn test_esports_templates_pack_export_and_integrity() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = if manifest_dir.ends_with("zeno-compositor") {
-        manifest_dir.parent().unwrap().parent().unwrap()
-    } else {
-        manifest_dir
-    };
-    let out_dir = workspace_root.join("templates/esports");
+    // Export to a scratch folder: tests must not rewrite the shipped templates.
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let out_dir = scratch.path().join("esports");
     let written = export_esports_pack(&out_dir).expect("Export esports pack to templates/esports");
 
     assert_eq!(written.len(), 14, "Expected 14 broadcast template packages");

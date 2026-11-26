@@ -186,10 +186,19 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
             }
         }
 
-        // Evaluate and Draw Layers at current playhead time
+        // The canvas shows the same GPU render that goes on air, so the editor is exact.
         let frame = evaluate_at(&editor.composition, editor.clock.time());
+        let gpu_preview = editor.live_texture;
+        if let Some(tex) = gpu_preview {
+            painter.image(
+                tex,
+                comp_rect,
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                crate::theme::TINT_NONE,
+            );
+        }
 
-        for layer in &frame.layers {
+        for layer in frame.layers.iter().filter(|_| gpu_preview.is_none()) {
             let col3 = layer.world_matrix.col(3);
             let layer_pos = comp_rect.min + vec2(col3.x * editor.zoom, col3.y * editor.zoom);
 
@@ -199,7 +208,7 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                     let text_color = color_to_egui(text.color);
                     painter.text(
                         layer_pos,
-                        Align2::CENTER_CENTER,
+                        Align2::LEFT_TOP,
                         &text.text,
                         FontId::proportional(font_size),
                         text_color,
@@ -210,7 +219,7 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                         shape.geometry
                     {
                         let rect_size = vec2(size.x * editor.zoom, size.y * editor.zoom);
-                        let shape_rect = Rect::from_center_size(layer_pos, rect_size);
+                        let shape_rect = Rect::from_min_size(layer_pos, rect_size);
 
                         let fill_col = if let Some(ref fill) = shape.fill {
                             match fill {
@@ -255,7 +264,7 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                         .unwrap_or(Vec3::splat(100.0));
                     let img_w = (nw as f32 * (scale.x.abs() / 100.0) * editor.zoom).max(16.0);
                     let img_h = (nh as f32 * (scale.y.abs() / 100.0) * editor.zoom).max(16.0);
-                    let img_rect = Rect::from_center_size(layer_pos, vec2(img_w, img_h));
+                    let img_rect = Rect::from_min_size(layer_pos, vec2(img_w, img_h));
 
                     painter.rect(
                         img_rect,
@@ -298,46 +307,17 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
             let rot = *layer.transform.rotation_degrees.fallback_value();
             let scale = *layer.transform.scale_percent.fallback_value();
 
-            let (base_w, base_h) = match &layer.content {
-                zeno_engine::LayerContent::Shape(s) => match &s.geometry {
-                    zeno_engine::ShapeGeometry::Rectangle { size } => {
-                        let s_val = *size.fallback_value();
-                        (s_val.x, s_val.y)
-                    }
-                    zeno_engine::ShapeGeometry::Ellipse { radius } => {
-                        let r_val = *radius.fallback_value();
-                        (r_val.x * 2.0, r_val.y * 2.0)
-                    }
-                    _ => (120.0, 80.0),
-                },
-                zeno_engine::LayerContent::Text(t) => {
-                    let fs = *t.font_size.fallback_value();
-                    let txt = t.text.fallback_value();
-                    let approx_char_w = fs * 0.55;
-                    let w = (txt.len() as f32 * approx_char_w).max(60.0);
-                    let h = (fs * 1.3).max(24.0);
-                    (w, h)
-                }
-                zeno_engine::LayerContent::Particles(..) => (200.0, 200.0),
-                zeno_engine::LayerContent::Image { asset } => {
-                    if let Some(&(w, h)) = editor.asset_dimensions.get(asset) {
-                        (w as f32, h as f32)
-                    } else {
-                        (320.0, 180.0)
-                    }
-                }
-                zeno_engine::LayerContent::Video { .. } => (320.0, 180.0),
-                _ => (160.0, 90.0),
-            };
+            let (base_w, base_h) = layer_base_size(&editor.asset_dimensions, layer);
 
             let w = (base_w * (scale.x.abs() / 100.0)).max(10.0);
             let h = (base_h * (scale.y.abs() / 100.0)).max(10.0);
 
+            // Layer positions are the top-left of their content (engine convention).
             gizmo_items.push(TransformGizmoItem {
                 id: layer.id.0.to_string(),
                 name: layer.name.clone(),
-                center_x: pos.x,
-                center_y: pos.y,
+                center_x: pos.x + w * 0.5,
+                center_y: pos.y + h * 0.5,
                 width: w,
                 height: h,
                 rotation_degrees: rot.z,
@@ -439,43 +419,15 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                             let old_scale = *layer.transform.scale_percent.fallback_value();
                             let old_rot = *layer.transform.rotation_degrees.fallback_value();
 
-                            let (base_w, base_h) = match &layer.content {
-                                zeno_engine::LayerContent::Shape(s) => match &s.geometry {
-                                    zeno_engine::ShapeGeometry::Rectangle { size } => {
-                                        let s_val = *size.fallback_value();
-                                        (s_val.x, s_val.y)
-                                    }
-                                    zeno_engine::ShapeGeometry::Ellipse { radius } => {
-                                        let r_val = *radius.fallback_value();
-                                        (r_val.x * 2.0, r_val.y * 2.0)
-                                    }
-                                    _ => (120.0, 80.0),
-                                },
-                                zeno_engine::LayerContent::Text(t) => {
-                                    let fs = *t.font_size.fallback_value();
-                                    let txt = t.text.fallback_value();
-                                    let approx_char_w = fs * 0.55;
-                                    let w = (txt.len() as f32 * approx_char_w).max(60.0);
-                                    let h = (fs * 1.3).max(24.0);
-                                    (w, h)
-                                }
-                                zeno_engine::LayerContent::Particles(..) => (200.0, 200.0),
-                                zeno_engine::LayerContent::Image { asset } => {
-                                    if let Some(&(w, h)) = editor.asset_dimensions.get(asset) {
-                                        (w as f32, h as f32)
-                                    } else {
-                                        (320.0, 180.0)
-                                    }
-                                }
-                                zeno_engine::LayerContent::Video { .. } => (320.0, 180.0),
-                                _ => (160.0, 90.0),
-                            };
+                            let (base_w, base_h) = layer_base_size(&editor.asset_dimensions, layer);
 
                             let new_scale_x = (width / base_w.max(1.0)) * 100.0;
                             let new_scale_y = (height / base_h.max(1.0)) * 100.0;
 
                             layer.transform.position = zeno_core::Property::constant(Vec3::new(
-                                center_x, center_y, old_pos.z,
+                                center_x - width * 0.5,
+                                center_y - height * 0.5,
+                                old_pos.z,
                             ));
                             layer.transform.scale_percent = zeno_core::Property::constant(
                                 Vec3::new(new_scale_x, new_scale_y, old_scale.z),
@@ -489,4 +441,32 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
             }
         }
     });
+}
+
+/// Unscaled on-canvas size of a layer's content, matching what the renderer draws.
+fn layer_base_size(
+    asset_dimensions: &std::collections::HashMap<zeno_core::AssetId, (u32, u32)>,
+    layer: &zeno_engine::Layer,
+) -> (f32, f32) {
+    match &layer.content {
+        zeno_engine::LayerContent::Shape(s) => match &s.geometry {
+            zeno_engine::ShapeGeometry::Rectangle { size } => {
+                let v = *size.fallback_value();
+                (v.x, v.y)
+            }
+            zeno_engine::ShapeGeometry::Ellipse { radius } => {
+                let r = *radius.fallback_value();
+                (r.x * 2.0, r.y * 2.0)
+            }
+            _ => (120.0, 80.0),
+        },
+        zeno_engine::LayerContent::Text(t) => zeno_engine::render::text_raster::measure_text(t),
+        zeno_engine::LayerContent::Particles(..) => (200.0, 200.0),
+        zeno_engine::LayerContent::Image { asset } => asset_dimensions
+            .get(asset)
+            .map(|&(w, h)| (w as f32, h as f32))
+            .unwrap_or((320.0, 180.0)),
+        zeno_engine::LayerContent::Video { .. } => (320.0, 180.0),
+        _ => (160.0, 90.0),
+    }
 }

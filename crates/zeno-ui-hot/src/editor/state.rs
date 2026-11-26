@@ -59,6 +59,8 @@ pub struct OverlayEditor {
     pub markers: Vec<TimelineMarker>,
     /// Canvas viewport zoom factor
     pub zoom: f32,
+    /// GPU render of the composition (the on-air image), when available.
+    pub live_texture: Option<egui::TextureId>,
     /// Canvas viewport pan offset in pixels
     pub pan: Vec2,
     /// Whether the Bezier Curve Editor is active
@@ -114,6 +116,7 @@ impl OverlayEditor {
                 },
             ],
             zoom: 1.0,
+            live_texture: None,
             pan: Vec2::ZERO,
             curve_editor_open: false,
             active_curve_property: Some("opacity".into()),
@@ -137,14 +140,20 @@ impl OverlayEditor {
             LayerContent::Text(TextContent {
                 text: zeno_core::Property::constant(text.to_string()),
                 font_family: "Inter".into(),
-                font_size: zeno_core::Property::constant(48.0),
+                font_size: zeno_core::Property::constant(72.0),
+                font_weight: 700,
                 color: zeno_core::Property::constant(Color::WHITE),
                 ..Default::default()
             }),
         );
+        // Positions are the top-left of the content: centre the new text on the canvas.
+        let (w, h) = match &layer.content {
+            LayerContent::Text(t) => zeno_engine::render::text_raster::measure_text(t),
+            _ => (0.0, 0.0),
+        };
         layer.transform.position = zeno_core::Property::constant(Vec3::new(
-            self.composition.width as f32 / 2.0,
-            self.composition.height as f32 / 2.0,
+            (self.composition.width as f32 - w) / 2.0,
+            (self.composition.height as f32 - h) / 2.0,
             0.0,
         ));
 
@@ -173,8 +182,8 @@ impl OverlayEditor {
             }),
         );
         layer.transform.position = zeno_core::Property::constant(Vec3::new(
-            self.composition.width as f32 / 2.0,
-            self.composition.height as f32 / 2.0,
+            (self.composition.width as f32 - size.x) / 2.0,
+            (self.composition.height as f32 - size.y) / 2.0,
             0.0,
         ));
 

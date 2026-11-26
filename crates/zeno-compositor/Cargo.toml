@@ -23,6 +23,7 @@ parking_lot = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 pollster = { workspace = true }
 image = { workspace = true }
 

@@ -1,5 +1,6 @@
 //! GPU rendering and compositing pipeline.
 
+pub mod fonts;
 pub mod gpu;
 pub mod hierarchy;
 pub mod model3d;

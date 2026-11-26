@@ -56,6 +56,14 @@ pub fn user_preferences_path() -> PathBuf {
     PathBuf::from(".zenocast_preferences.json")
 }
 
+/// Folder holding the crash-recovery autosave.
+pub fn autosave_dir() -> PathBuf {
+    user_preferences_path()
+        .parent()
+        .map(|p| p.join("autosave"))
+        .unwrap_or_else(|| std::env::temp_dir().join("zenocast-autosave"))
+}
+
 impl UserPreferences {
     /// Loads preferences from disk, returning Default if file does not exist or fails to parse.
     pub fn load() -> Self {

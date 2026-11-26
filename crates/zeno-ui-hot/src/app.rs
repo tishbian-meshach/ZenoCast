@@ -139,6 +139,8 @@ pub struct ZenocastApp {
     pub audio_channels: HashMap<String, zeno_audio::CaptureKind>,
     /// Remote control HTTP/WebSocket server
     pub control_server: Option<zeno_control::ControlServer>,
+    /// GPU renderer for on-air Motion Graphics (overlay editor) sources
+    pub overlay_live: crate::overlay_live::OverlayLive,
     /// Live recording / streaming sessions
     pub outputs: crate::outputs::StudioOutputs,
     /// Operator notifications
@@ -298,9 +300,7 @@ impl ZenocastApp {
             active_transition_kind: "Fade".into(),
             transition_duration_ms: 300,
             t_bar_progress: 0.0,
-            autosaver: Autosaver::new(
-                &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            ),
+            autosaver: Autosaver::new(&crate::preferences::autosave_dir()),
             t_bar_engaged: false,
             chrome: Default::default(),
             show_performance: false,
@@ -315,6 +315,7 @@ impl ZenocastApp {
             settings_ui: Default::default(),
             render_state: None,
             last_engine_tick: None,
+            overlay_live: Default::default(),
             outputs: Default::default(),
             toasts: Default::default(),
             wizard: {
@@ -371,6 +372,10 @@ impl ZenocastApp {
             }
         }
         app.mark_project_saved();
+        if let Some(path) = Autosaver::check_crash_recovery(&crate::preferences::autosave_dir()) {
+            app.chrome.recovery = Some(path);
+            app.chrome.confirm = Some(crate::chrome::ConfirmAction::RestoreAutosave);
+        }
         app.restart_control_server();
         crate::outputs::warm_encoder_probe();
         app.sync_global_hotkeys();
@@ -424,6 +429,7 @@ impl ZenocastApp {
             settings_ui: Default::default(),
             render_state: None,
             last_engine_tick: None,
+            overlay_live: Default::default(),
             outputs: Default::default(),
             toasts: Default::default(),
             wizard: {
@@ -2692,7 +2698,26 @@ impl ZenocastApp {
 
     /// Advances real-time engine processing: captures, GPU compositor rendering, and periodic autosaves.
     pub fn tick_engine(&mut self, ctx: &Context) {
+        let now = Instant::now();
+        let dt = self
+            .last_engine_tick
+            .map(|t| now.duration_since(t).as_secs_f64())
+            .unwrap_or(1.0 / 60.0)
+            .clamp(0.0, 0.25);
+        self.last_engine_tick = Some(now);
+        if dt > 0.0 {
+            let inst = (1.0 / dt) as f32;
+            self.chrome.render_fps = if self.chrome.render_fps == 0.0 {
+                inst
+            } else {
+                self.chrome.render_fps * 0.95 + inst * 0.05
+            };
+        }
+
         self.tick_text_bindings();
+        self.tick_overlay_clock(dt);
+        let overlay_views = self.render_overlay_sources();
+
         // Render tick for live sources and compositor
         if let (Some(device), Some(queue)) = (&self.wgpu_device, &self.wgpu_queue) {
             let now_sec = std::time::SystemTime::now()
@@ -2702,8 +2727,9 @@ impl ZenocastApp {
 
             let mut registry = self.source_registry.write();
             registry.update_all(device, queue, now_sec);
-            let frame_views = registry.get_all_frame_views();
+            let mut frame_views = registry.get_all_frame_views();
             drop(registry);
+            frame_views.extend(overlay_views);
 
             if let Some(ref mut comp) = *self.compositor.write() {
                 let target_mode = if self.studio_mode {
@@ -2736,22 +2762,6 @@ impl ZenocastApp {
                     }
                 }
 
-                let now = Instant::now();
-                let dt = self
-                    .last_engine_tick
-                    .map(|t| now.duration_since(t).as_secs_f64())
-                    .unwrap_or(1.0 / 60.0)
-                    .clamp(0.0, 0.25);
-                self.last_engine_tick = Some(now);
-                if dt > 0.0 {
-                    let inst = (1.0 / dt) as f32;
-                    self.chrome.render_fps = if self.chrome.render_fps == 0.0 {
-                        inst
-                    } else {
-                        self.chrome.render_fps * 0.95 + inst * 0.05
-                    };
-                }
-
                 let was_transitioning = comp.is_transition_active();
                 let _ = comp.render_frame(&frame_views, dt);
                 if was_transitioning && !comp.is_transition_active() {
@@ -2765,7 +2775,7 @@ impl ZenocastApp {
         self.tick_outputs();
         self.tick_remote();
 
-        // 30-second periodic autosave check
+        // Periodic crash-recovery autosave (every 30 s, in the user config folder).
         let _ = self.autosaver.check_and_save(&mut self.project);
     }
 
@@ -4033,6 +4043,9 @@ impl ZenocastApp {
     pub fn clean_exit(&mut self) {
         self.outputs.shutdown(std::time::Duration::from_secs(10));
         self.audio.clear();
+        if self.wgpu_device.is_some() {
+            Autosaver::clear_crash_recovery(&crate::preferences::autosave_dir());
+        }
         self.is_streaming = false;
         self.is_recording = false;
         self.source_registry.write().clear();

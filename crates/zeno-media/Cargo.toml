@@ -17,7 +17,7 @@ tracing = { workspace = true }
 parking_lot = { workspace = true }
 crossbeam-channel = { workspace = true }
 serde = { workspace = true }
-ab_glyph = "0.2"
+zeno-engine = { path = "../zeno-engine" }
 
 [features]
 default = []
@@ -26,7 +26,6 @@ spout = []
 
 [dev-dependencies]
 tempfile = { workspace = true }
-zeno-engine = { path = "../zeno-engine" }
 pollster = { workspace = true }
 
 [[test]]

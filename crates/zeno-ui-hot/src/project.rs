@@ -572,6 +572,9 @@ impl Autosaver {
     /// Performs an autosave check every 30 seconds.
     pub fn check_and_save(&mut self, project: &mut Project) -> bool {
         if self.last_save.elapsed() >= self.interval {
+            if let Some(dir) = self.autosave_path.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
             let _ = project.save_to_file(&self.autosave_path);
             self.last_save = Instant::now();
             return true;
