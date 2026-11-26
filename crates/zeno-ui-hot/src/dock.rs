@@ -159,6 +159,8 @@ pub struct StudioTabViewer<'a> {
     pub trigger_toggle_record: &'a mut bool,
     pub preview_texture_id: Option<egui::TextureId>,
     pub program_texture_id: Option<egui::TextureId>,
+    pub audio_meters: std::collections::HashMap<String, (f32, Option<String>)>,
+    pub master_peaks: [f32; 2],
     pub master_volume: &'a mut f32,
     pub master_muted: &'a mut bool,
     pub rename_scene_id: &'a mut Option<String>,
@@ -383,6 +385,13 @@ impl<'a> StudioTabViewer<'a> {
             .project
             .editable_sources(self.studio_mode)
             .into_iter()
+            .filter(|src| {
+                !matches!(
+                    src.kind,
+                    crate::project::SourceKind::AudioInput
+                        | crate::project::SourceKind::AudioOutput
+                )
+            })
             .map(|src| TransformGizmoItem {
                 id: src.id.clone(),
                 name: src.name.clone(),
@@ -2213,153 +2222,70 @@ impl<'a> StudioTabViewer<'a> {
         }
     }
 
-    /// Helper to render a single channel column in the audio mixer.
-    fn render_audio_channel(
-        ui: &mut Ui,
-        name: &str,
-        volume: &mut f32,
-        muted: &mut bool,
-        trigger_audio_change: &mut bool,
-        tooltip: &str,
-        channel_width: f32,
-    ) {
-        let mute_btn_width = (channel_width - 16.0).clamp(44.0, 72.0);
-        ui.allocate_ui_with_layout(
-            vec2(channel_width, ui.available_height()),
-            egui::Layout::top_down(egui::Align::Center),
-            |ui| {
-                let name_label = egui::Label::new(egui::RichText::new(name).strong()).truncate();
-                let lbl_resp = ui.add(name_label);
-                crate::icon::show_aligned_tooltip(ui, &lbl_resp, tooltip);
-                ui.add_space(GRID_UNIT * 0.5);
-
-                let mut db = Self::volume_to_db(*volume);
-                let vol_resp = ui.add(
-                    egui::Slider::new(&mut db, -60.0..=6.0)
-                        .vertical()
-                        .show_value(false),
-                );
-                if vol_resp.changed() {
-                    *volume = Self::db_to_volume(db);
-                    *trigger_audio_change = true;
-                }
-
-                let db_text = if *volume <= 0.0001 || *muted {
-                    "-inf dB".to_string()
-                } else {
-                    format!("{:.1} dB", Self::volume_to_db(*volume))
-                };
-                ui.add_space(GRID_UNIT * 0.5);
-                ui.label(
-                    egui::RichText::new(db_text)
-                        .font(egui::FontId::monospace(11.0))
-                        .color(TEXT_MUTED),
-                );
-                ui.add_space(GRID_UNIT * 0.5);
-
-                let mute_btn = Button::new("Mute")
-                    .secondary()
-                    .selected(*muted)
-                    .width(mute_btn_width)
-                    .show(ui);
-                if mute_btn.clicked() {
-                    *muted = !*muted;
-                    *trigger_audio_change = true;
-                }
-            },
-        );
-    }
-
-    /// Renders 6-track audio mixer sliders, mute buttons, and live meters.
+    /// Audio mixer: master bus plus every audio source in the program scene, each with a
+    /// live peak meter, a dB fader and mute.
     fn ui_audio_mixer(&mut self, ui: &mut Ui) {
-        const MIN_CHANNEL_WIDTH: f32 = 56.0;
-        const MAX_CHANNEL_WIDTH: f32 = 220.0;
+        let program = self.project.active_scene_id.clone();
+        let master_peak = self.master_peaks[0].max(self.master_peaks[1]);
+        let mut changed = false;
 
-        let active_scene = self
-            .project
-            .active_scene_id
-            .as_ref()
-            .and_then(|id| self.project.scenes.iter_mut().find(|s| &s.id == id));
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                changed |= mixer_strip(
+                    ui,
+                    IconKind::Volume2,
+                    "Master",
+                    self.master_volume,
+                    self.master_muted,
+                    master_peak,
+                    None,
+                );
 
-        let num_sources = active_scene.as_ref().map(|s| s.sources.len()).unwrap_or(0);
-        let total_channels = 1 + num_sources;
-
-        let avail_w = ui.available_width();
-        let sep_width =
-            (ui.visuals().window_stroke.width + ui.spacing().item_spacing.x * 2.0).max(12.0);
-        let total_sep_width = total_channels.saturating_sub(1) as f32 * sep_width;
-        let min_required_width = total_channels as f32 * MIN_CHANNEL_WIDTH + total_sep_width;
-
-        // If all channels fit, do NOT invoke ScrollArea at all so no scrollbar can ever appear.
-        let needs_scroll = min_required_width > avail_w;
-        let remaining_w = (avail_w - total_sep_width).max(0.0);
-        let channel_width = if needs_scroll {
-            MIN_CHANNEL_WIDTH
-        } else {
-            ((remaining_w - 1.0) / total_channels as f32)
-                .clamp(MIN_CHANNEL_WIDTH, MAX_CHANNEL_WIDTH)
-        };
-
-        let master_volume = &mut *self.master_volume;
-        let master_muted = &mut *self.master_muted;
-        let trigger_audio_change = &mut *self.trigger_audio_change;
-
-        let render_tracks = |ui: &mut Ui| {
-            // Master Track
-            Self::render_audio_channel(
-                ui,
-                "Master",
-                master_volume,
-                master_muted,
-                trigger_audio_change,
-                "Master Output",
-                channel_width,
-            );
-
-            // Source Tracks
-            if let Some(scene) = active_scene {
-                if scene.sources.is_empty() {
-                    ui.separator();
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(24.0);
-                        ui.colored_label(TEXT_MUTED, "No audio sources in active scene");
-                    });
-                } else {
-                    for src in &mut scene.sources {
-                        ui.separator();
-                        Self::render_audio_channel(
-                            ui,
-                            &src.name,
-                            &mut src.volume,
-                            &mut src.muted,
-                            trigger_audio_change,
-                            &src.name,
-                            channel_width,
-                        );
-                    }
+                let Some(scene) = program
+                    .as_ref()
+                    .and_then(|id| self.project.scenes.iter_mut().find(|s| &s.id == id))
+                else {
+                    return;
+                };
+                let mut any = false;
+                for src in scene.sources.iter_mut().filter(|s| {
+                    matches!(
+                        s.kind,
+                        crate::project::SourceKind::AudioInput
+                            | crate::project::SourceKind::AudioOutput
+                    )
+                }) {
+                    any = true;
+                    let (peak, status) = self
+                        .audio_meters
+                        .get(src.underlying_source_id())
+                        .cloned()
+                        .unwrap_or((0.0, None));
+                    ui.add_space(4.0);
+                    changed |= mixer_strip(
+                        ui,
+                        source_kind_icon(src.kind),
+                        &src.name,
+                        &mut src.volume,
+                        &mut src.muted,
+                        if src.visible { peak } else { 0.0 },
+                        status.as_deref(),
+                    );
                 }
-            } else {
-                ui.separator();
-                ui.vertical_centered(|ui| {
-                    ui.add_space(24.0);
-                    ui.colored_label(TEXT_MUTED, "No active scene selected");
-                });
-            }
-        };
-
-        if needs_scroll {
-            egui::ScrollArea::horizontal()
-                .auto_shrink([false, false])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        render_tracks(ui);
-                    });
-                });
-        } else {
-            ui.horizontal(|ui| {
-                render_tracks(ui);
+                if !any {
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Add a Microphone or Desktop Audio source to this scene to mix it here.",
+                        )
+                        .size(11.5)
+                        .color(TEXT_FAINT),
+                    );
+                }
             });
+        if changed {
+            *self.trigger_audio_change = true;
         }
     }
 
@@ -2571,6 +2497,147 @@ pub fn toggle_switch(ui: &mut Ui, on: bool) -> egui::Response {
     ui.painter()
         .circle_filled(egui::pos2(x, rect.center().y), 7.0, TEXT);
     resp
+}
+
+/// Fader range in dB.
+const FADER_MIN_DB: f32 = -60.0;
+const FADER_MAX_DB: f32 = 6.0;
+
+/// One mixer strip. Returns `true` when the volume or mute changed.
+fn mixer_strip(
+    ui: &mut Ui,
+    icon: IconKind,
+    name: &str,
+    volume: &mut f32,
+    muted: &mut bool,
+    peak: f32,
+    status: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    let width = ui.available_width();
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+        paint_lucide_icon(ui.painter(), icon, r, Stroke::new(1.5_f32, TEXT_MUTED));
+        ui.add(
+            egui::Label::new(egui::RichText::new(name).color(if *muted {
+                TEXT_MUTED
+            } else {
+                TEXT
+            }))
+            .truncate(),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mute = IconButton::new(if *muted {
+                IconKind::VolumeX
+            } else {
+                IconKind::Volume2
+            })
+            .ghost(true)
+            .size(vec2(24.0, 24.0))
+            .color(if *muted { RED_LIVE } else { TEXT_MUTED })
+            .tooltip(if *muted { "Unmute" } else { "Mute" })
+            .show(ui);
+            if mute.clicked() {
+                *muted = !*muted;
+                changed = true;
+            }
+            let db = volume_to_db(*volume);
+            ui.label(
+                egui::RichText::new(if *volume <= 0.0001 {
+                    "-inf dB".to_string()
+                } else {
+                    format!("{db:+.1} dB")
+                })
+                .monospace()
+                .size(11.0)
+                .color(TEXT_MUTED),
+            );
+        });
+    });
+    if let Some(err) = status {
+        ui.label(egui::RichText::new(err).size(11.0).color(AMBER_WARN));
+    }
+
+    // Meter (post-fader peak) with -20 / -9 dB colour zones.
+    let (meter, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(meter, CornerRadius::same(3), SURFACE_2);
+    let norm = |db: f32| ((db - FADER_MIN_DB) / (0.0 - FADER_MIN_DB)).clamp(0.0, 1.0);
+    let level = if *muted {
+        0.0
+    } else {
+        norm(zeno_audio::linear_to_db(peak))
+    };
+    if level > 0.0 {
+        for (from, to, color) in [
+            (0.0, norm(-20.0), GREEN_OK),
+            (norm(-20.0), norm(-9.0), AMBER_WARN),
+            (norm(-9.0), 1.0, RED_LIVE),
+        ] {
+            let end = level.min(to);
+            if end > from {
+                let r = egui::Rect::from_min_max(
+                    egui::pos2(egui::lerp(meter.x_range(), from), meter.min.y),
+                    egui::pos2(egui::lerp(meter.x_range(), end), meter.max.y),
+                );
+                p.rect_filled(r, CornerRadius::same(3), color);
+            }
+        }
+    }
+
+    // Fader.
+    ui.add_space(2.0);
+    let (track, resp) = ui.allocate_exact_size(vec2(width, 16.0), Sense::click_and_drag());
+    let db = volume_to_db(*volume).clamp(FADER_MIN_DB, FADER_MAX_DB);
+    let t = (db - FADER_MIN_DB) / (FADER_MAX_DB - FADER_MIN_DB);
+    if let Some(pos) = resp.interact_pointer_pos() {
+        if resp.dragged() || resp.clicked() {
+            let nt = ((pos.x - track.min.x) / track.width()).clamp(0.0, 1.0);
+            let mut ndb = FADER_MIN_DB + nt * (FADER_MAX_DB - FADER_MIN_DB);
+            if ndb.abs() < 0.75 {
+                ndb = 0.0; // detent at unity
+            }
+            *volume = db_to_volume(ndb);
+            changed = true;
+        }
+    }
+    if resp.double_clicked() {
+        *volume = 1.0;
+        changed = true;
+    }
+    let p = ui.painter();
+    let rail = egui::Rect::from_center_size(track.center(), vec2(track.width(), 3.0));
+    p.rect_filled(rail, CornerRadius::same(2), SURFACE_3);
+    let unity_x = egui::lerp(
+        track.x_range(),
+        (0.0 - FADER_MIN_DB) / (FADER_MAX_DB - FADER_MIN_DB),
+    );
+    p.line_segment(
+        [
+            egui::pos2(unity_x, track.min.y + 3.0),
+            egui::pos2(unity_x, track.max.y - 3.0),
+        ],
+        Stroke::new(1.0_f32, TEXT_FAINT),
+    );
+    let x = egui::lerp(track.x_range(), t);
+    let filled = egui::Rect::from_min_max(rail.min, egui::pos2(x, rail.max.y));
+    p.rect_filled(
+        filled,
+        CornerRadius::same(2),
+        if *muted { TEXT_FAINT } else { ACCENT },
+    );
+    p.circle(
+        egui::pos2(x, track.center().y),
+        if resp.hovered() || resp.dragged() {
+            7.0
+        } else {
+            6.0
+        },
+        TEXT,
+        Stroke::new(1.0_f32, SURFACE_3),
+    );
+    resp.on_hover_text("Drag to set level · double-click for 0 dB");
+    changed
 }
 
 /// Converts linear volume [0.0..] to dBFS decibels.

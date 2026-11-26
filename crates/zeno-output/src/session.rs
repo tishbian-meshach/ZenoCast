@@ -39,6 +39,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const FINALIZE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Maximum backlog the video writer will catch up on by duplicating frames.
 const MAX_CATCH_UP: Duration = Duration::from_secs(2);
+/// Sample rate of PCM passed to [`OutputSession::submit_audio`].
+pub const INPUT_AUDIO_RATE: u32 = 48_000;
+/// Channel count of PCM passed to [`OutputSession::submit_audio`] (interleaved).
+pub const INPUT_AUDIO_CHANNELS: usize = 2;
 /// Number of FFmpeg diagnostic lines retained for error reporting.
 const STDERR_TAIL: usize = 12;
 
@@ -301,10 +305,10 @@ impl OutputSession {
         }
     }
 
-    /// Queues interleaved `f32` samples at the configured sample rate and channel count.
+    /// Queues interleaved stereo `f32` samples at [`INPUT_AUDIO_RATE`]. FFmpeg converts them
+    /// to the configured output rate and channel layout.
     pub fn submit_audio(&self, samples: &[f32]) {
-        let cfg = &self.shared.config.audio;
-        let max = (cfg.sample_rate as usize) * (cfg.channels as usize); // 1 s of headroom
+        let max = INPUT_AUDIO_RATE as usize * INPUT_AUDIO_CHANNELS; // 1 s of headroom
         let mut q = self.shared.audio_queue.lock();
         q.extend(samples.iter().copied());
         if q.len() > max {
@@ -435,7 +439,9 @@ pub fn build_ffmpeg_args(cfg: &SessionConfig, audio_port: u16) -> Vec<String> {
     ]);
     push(&["-video_size", &size, "-framerate", &fps, "-i", "pipe:0"]);
 
-    // Input 1: raw f32 PCM over loopback TCP.
+    // Input 1: raw f32 PCM over loopback TCP (always 48 kHz stereo; converted on output).
+    let in_sr = INPUT_AUDIO_RATE.to_string();
+    let in_ch = INPUT_AUDIO_CHANNELS.to_string();
     let sr = cfg.audio.sample_rate.to_string();
     let ch = cfg.audio.channels.to_string();
     let audio_url = format!("tcp://127.0.0.1:{audio_port}");
@@ -445,9 +451,9 @@ pub fn build_ffmpeg_args(cfg: &SessionConfig, audio_port: u16) -> Vec<String> {
         "-f",
         "f32le",
         "-ar",
-        &sr,
+        &in_sr,
         "-ac",
-        &ch,
+        &in_ch,
     ]);
     push(&["-i", &audio_url]);
     push(&["-map", "0:v:0", "-map", "1:a:0"]);
@@ -635,8 +641,8 @@ fn audio_writer(listener: TcpListener, shared: &Shared, epoch: &OnceLock<Instant
     let _ = stream.set_nodelay(true);
     let start = *epoch.get_or_init(Instant::now);
 
-    let channels = shared.config.audio.channels.max(1) as u64;
-    let rate = shared.config.audio.sample_rate.max(8000) as u64;
+    let channels = INPUT_AUDIO_CHANNELS as u64;
+    let rate = INPUT_AUDIO_RATE as u64;
     let mut frames_written: u64 = 0;
     let mut buf: Vec<f32> = Vec::with_capacity(4096);
 

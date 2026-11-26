@@ -129,6 +129,10 @@ pub struct ZenocastApp {
     pub settings_ui: crate::settings_window::SettingsUiState,
     /// egui's wgpu renderer (to re-register monitor textures when the canvas changes)
     pub render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// Audio capture and mixing engine
+    pub audio: zeno_audio::AudioEngine,
+    /// Capture channels currently open in the audio engine (source id → device)
+    pub audio_channels: HashMap<String, zeno_audio::CaptureKind>,
     /// Remote control HTTP/WebSocket server
     pub control_server: Option<zeno_control::ControlServer>,
     /// Live recording / streaming sessions
@@ -299,6 +303,8 @@ impl ZenocastApp {
             fullscreen: false,
             pending_viewport_cmds: Vec::new(),
             control_server: None,
+            audio: zeno_audio::AudioEngine::new(),
+            audio_channels: HashMap::new(),
             prefs: Default::default(),
             settings_ui: Default::default(),
             render_state: None,
@@ -404,6 +410,8 @@ impl ZenocastApp {
             fullscreen: false,
             pending_viewport_cmds: Vec::new(),
             control_server: None,
+            audio: zeno_audio::AudioEngine::new_offline(),
+            audio_channels: HashMap::new(),
             prefs: Default::default(),
             settings_ui: Default::default(),
             render_state: None,
@@ -2686,6 +2694,7 @@ impl ZenocastApp {
             }
             ctx.request_repaint();
         }
+        self.tick_audio();
         self.tick_outputs();
         self.tick_remote();
 
@@ -2913,6 +2922,17 @@ impl ZenocastApp {
         let mut trigger_change_blend_method: Option<(String, crate::project::BlendingMethod)> =
             None;
 
+        let audio_meters: HashMap<String, (f32, Option<String>)> = self
+            .audio_channels
+            .keys()
+            .map(|id| {
+                (
+                    id.clone(),
+                    (self.audio.channel_peak(id), self.audio.channel_status(id)),
+                )
+            })
+            .collect();
+        let master_peaks = self.audio.master_peaks();
         let output_info = crate::dock::OutputPanelInfo {
             stream_elapsed: self.outputs.streaming_elapsed(),
             record_elapsed: self.outputs.recording_elapsed(),
@@ -2944,6 +2964,8 @@ impl ZenocastApp {
                         is_streaming: self.is_streaming,
                         is_recording: self.is_recording,
                         output_info,
+                        audio_meters,
+                        master_peaks,
                         active_transition_kind: &mut self.active_transition_kind,
                         transition_duration_ms: &mut self.transition_duration_ms,
                         t_bar_progress: &mut self.t_bar_progress,
@@ -3927,6 +3949,7 @@ impl ZenocastApp {
     /// Performs graceful shutdown of output streams, recordings, and active sources.
     pub fn clean_exit(&mut self) {
         self.outputs.shutdown(std::time::Duration::from_secs(10));
+        self.audio.clear();
         self.is_streaming = false;
         self.is_recording = false;
         self.source_registry.write().clear();

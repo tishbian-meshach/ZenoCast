@@ -4,6 +4,7 @@
 //! timeline keyframe manipulation, bezier curve editor, and strict design token theme.
 
 pub mod app;
+pub mod audio;
 pub mod button;
 pub mod chrome;
 pub mod data_panel;

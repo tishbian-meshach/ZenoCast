@@ -4,6 +4,7 @@
 //! DSP filter chain (gain, gate, compressor, limiter, EQ), and clock drift correction against video.
 
 pub mod drift;
+pub mod engine;
 pub mod error;
 pub mod filters;
 pub mod meter;
@@ -13,6 +14,7 @@ pub mod wasapi;
 
 // Re-exports
 pub use drift::DriftCorrector;
+pub use engine::{linear_to_db, AudioEngine, CaptureKind, ENGINE_CHANNELS, ENGINE_RATE};
 pub use error::AudioError;
 pub use filters::{
     AudioFilter, CompressorFilter, EqualizerFilter, GainFilter, LimiterFilter, NoiseGateFilter,
