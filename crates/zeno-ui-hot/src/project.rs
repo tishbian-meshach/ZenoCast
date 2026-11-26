@@ -93,6 +93,43 @@ pub struct SourceDefinition {
     pub hide_transition: Option<String>,
     #[serde(default)]
     pub filters: zeno_core::FilterChain,
+    /// Kind-specific backend configuration (colour, text, media path, URL…).
+    #[serde(default)]
+    pub settings: SourceSettings,
+}
+
+/// Kind-specific configuration persisted with each source so it can be rebuilt on load.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceSettings {
+    /// Fill colour (Color) or text colour (Text), linear RGBA.
+    pub color: [f32; 4],
+    /// Text content for Text sources.
+    pub text: String,
+    /// Font size in pixels for Text sources.
+    pub font_size: f32,
+    /// Media / image file path.
+    pub file_path: String,
+    /// Browser source URL.
+    pub url: String,
+    /// Loop media playback.
+    pub looping: bool,
+    /// Draw the mouse cursor into display/window captures.
+    pub capture_cursor: bool,
+}
+
+impl Default for SourceSettings {
+    fn default() -> Self {
+        Self {
+            color: [1.0, 1.0, 1.0, 1.0],
+            text: String::new(),
+            font_size: 64.0,
+            file_path: String::new(),
+            url: String::new(),
+            looping: true,
+            capture_cursor: true,
+        }
+    }
 }
 
 impl SourceDefinition {
@@ -125,6 +162,7 @@ impl Default for SourceDefinition {
             show_transition: None,
             hide_transition: None,
             filters: zeno_core::FilterChain::default(),
+            settings: SourceSettings::default(),
         }
     }
 }

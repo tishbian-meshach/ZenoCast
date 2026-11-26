@@ -1,0 +1,234 @@
+//! Builds the live source graph (backends + compositor scenes) from the project model.
+//!
+//! The project file is the single source of truth: every source definition carries enough
+//! configuration to recreate its backend, so loading a project, starting a new one, or
+//! launching the app all go through [`ZenocastApp::rebuild_live_graph`].
+
+use std::collections::HashSet;
+
+use zeno_compositor::{Scene, SceneItem, SceneItemSource};
+use zeno_media::{
+    AudioCaptureSource, BrowserSource, CameraCaptureSource, ColorSource, DisplayCaptureSource,
+    ImageSource, Source, TextSource, VideoSource, WindowCaptureSource,
+};
+
+use crate::app::{string_to_scene_id, string_to_source_id, ZenocastApp};
+use crate::project::{BlendingMethod, SourceDefinition, SourceKind, SourceSettings};
+
+/// File extensions decoded as video by the media source.
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "flv", "ts", "m4v"];
+
+/// Returns `true` when `path` looks like a video file (as opposed to a still image).
+pub fn is_video_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// Parses the display index from a `"Display N"` target (1-based in the UI).
+pub fn display_index(target: &str) -> usize {
+    target
+        .strip_prefix("Display ")
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|n| n.saturating_sub(1))
+        .unwrap_or(0)
+}
+
+/// Parses a legacy `"rgba(r,g,b,a)"` colour target.
+fn parse_rgba(target: &str) -> Option<[f32; 4]> {
+    let inner = target.trim().strip_prefix("rgba(")?.strip_suffix(')')?;
+    let v: Vec<f32> = inner
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+}
+
+/// The source's settings, filling gaps from the legacy `target` field of older projects.
+pub fn effective_settings(def: &SourceDefinition) -> SourceSettings {
+    let mut st = def.settings.clone();
+    match def.kind {
+        SourceKind::Image | SourceKind::MediaFile if st.file_path.is_empty() => {
+            st.file_path = def.target.clone();
+        }
+        SourceKind::Text if st.text.is_empty() => st.text = def.target.clone(),
+        SourceKind::Browser if st.url.is_empty() => st.url = def.target.clone(),
+        SourceKind::Color if st.color == SourceSettings::default().color => {
+            if let Some(c) = parse_rgba(&def.target) {
+                st.color = c;
+            }
+        }
+        _ => {}
+    }
+    st
+}
+
+/// Creates the backend for a source definition (not yet started).
+pub fn build_source_backend(def: &SourceDefinition) -> Box<dyn Source> {
+    let mut backend = build_backend_inner(def);
+    backend.set_name(def.name.clone());
+    backend
+}
+
+fn build_backend_inner(def: &SourceDefinition) -> Box<dyn Source> {
+    let id = string_to_source_id(def.underlying_source_id());
+    let w = def.width.max(1.0) as u32;
+    let h = def.height.max(1.0) as u32;
+    let st = &effective_settings(def);
+    match def.kind {
+        SourceKind::Color => Box::new(ColorSource::new(&def.name, st.color, w, h).with_id(id)),
+        SourceKind::DisplayCapture => {
+            let mut disp = DisplayCaptureSource::from_index(display_index(&def.target))
+                .or_else(|_| DisplayCaptureSource::primary())
+                .unwrap_or_else(|_| DisplayCaptureSource::default_or_fallback());
+            disp.set_name(def.name.clone());
+            disp.set_capture_cursor(st.capture_cursor);
+            Box::new(disp.with_id(id))
+        }
+        SourceKind::WindowCapture => {
+            let mut win = if def.target.is_empty() || def.target == "Select Window..." {
+                WindowCaptureSource::default_or_fallback()
+            } else {
+                WindowCaptureSource::from_title(&def.target)
+            };
+            win.set_name(def.name.clone());
+            win.set_capture_cursor(st.capture_cursor);
+            Box::new(win.with_id(id))
+        }
+        SourceKind::CameraFeed => {
+            let cam = if def.target.is_empty() {
+                CameraCaptureSource::default_or_fallback()
+            } else {
+                CameraCaptureSource::from_name_or_id(&def.target)
+            };
+            Box::new(cam.with_id(id))
+        }
+        SourceKind::Text => Box::new(
+            TextSource::new(&def.name, &st.text, st.font_size, st.color, w, h).with_id(id),
+        ),
+        SourceKind::Image => Box::new(ImageSource::new(&def.name, &st.file_path).with_id(id)),
+        SourceKind::MediaFile => {
+            if is_video_path(&st.file_path) {
+                let mut vid = VideoSource::new(&def.name, &st.file_path).with_id(id);
+                vid.set_looping(st.looping);
+                Box::new(vid)
+            } else {
+                Box::new(ImageSource::new(&def.name, &st.file_path).with_id(id))
+            }
+        }
+        SourceKind::AudioInput => {
+            let mut aud = AudioCaptureSource::new_input(&def.name, &def.target).with_id(id);
+            aud.set_volume(def.volume);
+            aud.set_muted(def.muted);
+            Box::new(aud)
+        }
+        SourceKind::AudioOutput => {
+            let mut aud = AudioCaptureSource::new_output(&def.name, &def.target).with_id(id);
+            aud.set_volume(def.volume);
+            aud.set_muted(def.muted);
+            Box::new(aud)
+        }
+        SourceKind::Browser => Box::new(BrowserSource::new(&st.url, w, h).with_id(id)),
+        SourceKind::ArxOverlay => {
+            Box::new(ColorSource::new(&def.name, [0.0, 0.0, 0.0, 0.0], w, h).with_id(id))
+        }
+    }
+}
+
+/// Creates the compositor item for a source definition on a canvas of the given size.
+pub fn scene_item_for(def: &SourceDefinition, canvas_w: f32, canvas_h: f32) -> SceneItem {
+    let src_id = string_to_source_id(def.underlying_source_id());
+    let mut item = SceneItem::new(&def.name, SceneItemSource::Source(src_id))
+        .with_position(def.x + def.width / 2.0, def.y + def.height / 2.0)
+        .with_scale(def.width / canvas_w, def.height / canvas_h);
+    item.id = string_to_source_id(&def.id).0;
+    item.transform.rotation_degrees = def.rotation;
+    item.visible = def.visible;
+    item.locked = def.locked;
+    item.blend_mode = def.blend_mode;
+    item.blending_method = match def.blend_method {
+        BlendingMethod::Linear => zeno_core::BlendingMethod::Linear,
+        BlendingMethod::SrgbOff => zeno_core::BlendingMethod::SrgbOff,
+    };
+    item.filters = def.filters.clone();
+    item
+}
+
+impl ZenocastApp {
+    /// Recreates every source backend and compositor scene from `self.project`.
+    pub fn rebuild_live_graph(&mut self) {
+        let mut registry = self.source_registry.write();
+        registry.clear();
+
+        let mut seen = HashSet::new();
+        for def in self.project.scenes.iter().flat_map(|s| &s.sources) {
+            let underlying = def.underlying_source_id().to_string();
+            if !seen.insert(underlying) {
+                continue;
+            }
+            let mut backend = build_source_backend(def);
+            if let (Some(dev), Some(q)) = (&self.wgpu_device, &self.wgpu_queue) {
+                if let Err(e) = backend.start(dev, q) {
+                    tracing::warn!("Source '{}' failed to start: {}", def.name, e);
+                }
+            }
+            registry.register(backend);
+        }
+        drop(registry);
+
+        if let Some(ref mut comp) = *self.compositor.write() {
+            comp.clear_scenes();
+            let (cw, ch) = (comp.width() as f32, comp.height() as f32);
+            for scene_def in &self.project.scenes {
+                let mut scene = Scene::new(&scene_def.name);
+                scene.id = string_to_scene_id(&scene_def.id);
+                for def in &scene_def.sources {
+                    scene.add_item(scene_item_for(def, cw, ch));
+                }
+                comp.add_scene(scene);
+            }
+            if let Some(ref act) = self.project.active_scene_id {
+                comp.set_program(string_to_scene_id(act));
+            }
+            if let Some(ref prev) = self
+                .project
+                .preview_scene_id
+                .clone()
+                .or_else(|| self.project.active_scene_id.clone())
+            {
+                comp.preview_working_scene = None;
+                comp.set_preview(string_to_scene_id(prev));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_targets_are_one_based() {
+        assert_eq!(display_index("Display 1"), 0);
+        assert_eq!(display_index("Display 3"), 2);
+        assert_eq!(display_index("garbage"), 0);
+    }
+
+    #[test]
+    fn legacy_targets_fill_settings() {
+        let def = SourceDefinition {
+            kind: SourceKind::Color,
+            target: "rgba(0.10,0.20,0.30,1.00)".into(),
+            ..Default::default()
+        };
+        assert_eq!(effective_settings(&def).color, [0.1, 0.2, 0.3, 1.0]);
+    }
+
+    #[test]
+    fn video_detection() {
+        assert!(is_video_path("/a/b/clip.MP4"));
+        assert!(!is_video_path("logo.png"));
+    }
+}

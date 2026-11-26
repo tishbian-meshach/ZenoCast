@@ -909,7 +909,8 @@ fn test_section_3_ui_interactivity_audit_wiring() {
     assert_eq!(app.project.scenes.len(), 3);
     app.reset_to_new_project();
     assert_eq!(app.project.scenes.len(), 2);
-    assert_eq!(app.source_registry.read().count(), 0);
+    // A new project starts with live backends for each of its default sources.
+    assert_eq!(app.source_registry.read().count(), 3);
 
     // Reopen the saved project
     assert!(app.open_project_from_path(test_proj_path).is_ok());

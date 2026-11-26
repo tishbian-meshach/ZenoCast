@@ -18,7 +18,7 @@ use crate::editor::{
 };
 use crate::hotkey_registry::{ActionCategory, ActionId, KeyCombo, RebindTarget};
 use crate::icon::{IconButton, IconKind};
-use crate::project::{Autosaver, Project, SceneDefinition, SourceDefinition, SourceKind};
+use crate::project::{Autosaver, Project, SceneDefinition, SourceDefinition};
 use crate::source_dialog::{SourceDialogAction, SourceDialogState};
 use crate::theme::{apply_theme, ACCENT, AMBER_WARN, RED_LIVE, TEXT, TEXT_MUTED};
 use crate::transform_gizmo::TransformGizmoState;
@@ -31,11 +31,7 @@ use zeno_control::ControlState;
 use zeno_core::{SceneId, SourceId};
 use zeno_data::DataStore;
 use zeno_license::{AntiTamperGuard, LicenseClient, LicenseState};
-use zeno_media::{
-    AudioCaptureSource, BrowserSource, CameraCaptureSource, ColorSource, DisplayCaptureSource,
-    ImageSource, Source, SourceProperties, SourceRegistry, TextSource, VideoSource,
-    WindowCaptureSource,
-};
+use zeno_media::{SourceProperties, SourceRegistry};
 
 /// Studio operation modes selectable from the top Mode menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,59 +246,6 @@ impl ZenocastApp {
                 wgpu::FilterMode::Linear,
             );
 
-            // Populate initial scenes into compositor and default sources
-            for sc in &project.scenes {
-                let sc_id = string_to_scene_id(&sc.id);
-                let mut scene = Scene::new(&sc.name);
-                scene.id = sc_id;
-
-                for src_def in &sc.sources {
-                    let s_id = string_to_source_id(&src_def.id);
-                    let color = match src_def.kind {
-                        SourceKind::CameraFeed => [0.85, 0.35, 0.25, 1.0],
-                        SourceKind::ArxOverlay => [0.95, 0.65, 0.15, 1.0],
-                        _ => [0.15, 0.25, 0.45, 1.0],
-                    };
-                    let mut color_src = ColorSource::new(
-                        &src_def.name,
-                        color,
-                        src_def.width as u32,
-                        src_def.height as u32,
-                    )
-                    .with_id(s_id);
-                    let _ = color_src.start(&device, &queue);
-                    source_registry.write().register(Box::new(color_src));
-
-                    let canvas_w = comp.width() as f32;
-                    let canvas_h = comp.height() as f32;
-                    let mut item = SceneItem::new(&src_def.name, SceneItemSource::Source(s_id))
-                        .with_position(
-                            src_def.x + src_def.width / 2.0,
-                            src_def.y + src_def.height / 2.0,
-                        )
-                        .with_scale(src_def.width / canvas_w, src_def.height / canvas_h);
-                    item.visible = src_def.visible;
-                    item.locked = src_def.locked;
-                    item.blend_mode = src_def.blend_mode;
-                    item.blending_method = match src_def.blend_method {
-                        crate::project::BlendingMethod::Linear => zeno_core::BlendingMethod::Linear,
-                        crate::project::BlendingMethod::SrgbOff => {
-                            zeno_core::BlendingMethod::SrgbOff
-                        }
-                    };
-                    item.filters = src_def.filters.clone();
-                    scene.add_item(item);
-                }
-
-                comp.add_scene(scene);
-            }
-
-            if let Some(ref prev) = project.preview_scene_id {
-                comp.set_preview(string_to_scene_id(prev));
-            }
-            if let Some(ref act) = project.active_scene_id {
-                comp.set_program(string_to_scene_id(act));
-            }
             comp.set_mode(if studio_mode {
                 zeno_compositor::StudioMode::Studio
             } else {
@@ -383,6 +326,7 @@ impl ZenocastApp {
             push_to_talk_active: HashMap::new(),
         };
 
+        app.rebuild_live_graph();
         app.sync_global_hotkeys();
 
         if let Ok(proj_path) = std::env::var("ZENOCAST_DEV_PROJECT") {
@@ -580,46 +524,13 @@ impl ZenocastApp {
     pub fn reset_to_new_project(&mut self) {
         self.project = Project::default();
         self.project_path = None;
+        self.selected_source_id = None;
         self.selected_scene_id = self
             .project
             .preview_scene_id
             .clone()
             .or_else(|| self.project.active_scene_id.clone());
-        self.source_registry.write().clear();
-
-        if let Some(ref mut comp) = *self.compositor.write() {
-            let canvas_w = comp.width() as f32;
-            let canvas_h = comp.height() as f32;
-            for scene_def in &self.project.scenes {
-                let sc_id = string_to_scene_id(&scene_def.id);
-                let mut scene = Scene::new(&scene_def.name);
-                scene.id = sc_id;
-                for src_def in &scene_def.sources {
-                    let src_id = string_to_source_id(&src_def.id);
-                    let mut item = SceneItem::new(&src_def.name, SceneItemSource::Source(src_id))
-                        .with_position(canvas_w / 2.0, canvas_h / 2.0)
-                        .with_scale(src_def.width / canvas_w, src_def.height / canvas_h);
-                    item.visible = src_def.visible;
-                    item.locked = src_def.locked;
-                    item.blend_mode = src_def.blend_mode;
-                    item.blending_method = match src_def.blend_method {
-                        crate::project::BlendingMethod::Linear => zeno_core::BlendingMethod::Linear,
-                        crate::project::BlendingMethod::SrgbOff => {
-                            zeno_core::BlendingMethod::SrgbOff
-                        }
-                    };
-                    item.filters = src_def.filters.clone();
-                    scene.add_item(item);
-                }
-                comp.add_scene(scene);
-            }
-            if let Some(ref prev) = self.project.preview_scene_id {
-                comp.set_preview(string_to_scene_id(prev));
-            }
-            if let Some(ref act) = self.project.active_scene_id {
-                comp.set_program(string_to_scene_id(act));
-            }
-        }
+        self.rebuild_live_graph();
         info!("Reset to new project");
     }
 
@@ -636,41 +547,8 @@ impl ZenocastApp {
             .preview_scene_id
             .clone()
             .or_else(|| self.project.active_scene_id.clone());
-        self.source_registry.write().clear();
-
-        if let Some(ref mut comp) = *self.compositor.write() {
-            let canvas_w = comp.width() as f32;
-            let canvas_h = comp.height() as f32;
-            for scene_def in &self.project.scenes {
-                let sc_id = string_to_scene_id(&scene_def.id);
-                let mut scene = Scene::new(&scene_def.name);
-                scene.id = sc_id;
-                for src_def in &scene_def.sources {
-                    let src_id = string_to_source_id(&src_def.id);
-                    let mut item = SceneItem::new(&src_def.name, SceneItemSource::Source(src_id))
-                        .with_position(canvas_w / 2.0, canvas_h / 2.0)
-                        .with_scale(src_def.width / canvas_w, src_def.height / canvas_h);
-                    item.visible = src_def.visible;
-                    item.locked = src_def.locked;
-                    item.blend_mode = src_def.blend_mode;
-                    item.blending_method = match src_def.blend_method {
-                        crate::project::BlendingMethod::Linear => zeno_core::BlendingMethod::Linear,
-                        crate::project::BlendingMethod::SrgbOff => {
-                            zeno_core::BlendingMethod::SrgbOff
-                        }
-                    };
-                    item.filters = src_def.filters.clone();
-                    scene.add_item(item);
-                }
-                comp.add_scene(scene);
-            }
-            if let Some(ref prev) = self.project.preview_scene_id {
-                comp.set_preview(string_to_scene_id(prev));
-            }
-            if let Some(ref act) = self.project.active_scene_id {
-                comp.set_program(string_to_scene_id(act));
-            }
-        }
+        self.selected_source_id = None;
+        self.rebuild_live_graph();
         info!("Opened project from '{}'", path.display());
         Ok(())
     }
@@ -879,102 +757,8 @@ impl ZenocastApp {
                 let source_id = SourceId::new();
                 let source_id_str = source_id.to_string();
 
-                // 1. Construct real backend Source trait object
-                let source_obj: Option<Box<dyn zeno_media::Source>> = match kind {
-                    SourceKind::Color => Some(Box::new(
-                        ColorSource::new(&name, color_rgba, width, height).with_id(source_id),
-                    )),
-                    SourceKind::DisplayCapture => {
-                        let disp_idx = if let Some(stripped) = target.strip_prefix("Display ") {
-                            stripped.parse::<usize>().unwrap_or(0)
-                        } else {
-                            0
-                        };
-                        if let Ok(mut disp) = DisplayCaptureSource::from_index(disp_idx) {
-                            disp.set_capture_cursor(capture_cursor);
-                            Some(Box::new(disp.with_id(source_id)))
-                        } else if let Ok(mut disp) = DisplayCaptureSource::primary() {
-                            disp.set_capture_cursor(capture_cursor);
-                            Some(Box::new(disp.with_id(source_id)))
-                        } else {
-                            Some(Box::new(
-                                ColorSource::new(&name, [0.1, 0.3, 0.8, 1.0], width, height)
-                                    .with_id(source_id),
-                            ))
-                        }
-                    }
-                    SourceKind::WindowCapture => {
-                        let mut win = if target.is_empty() || target == "Select Window..." {
-                            WindowCaptureSource::default_or_fallback()
-                        } else {
-                            WindowCaptureSource::from_title(&target)
-                        };
-                        win.set_name(name.clone());
-                        win.set_capture_cursor(capture_cursor);
-                        Some(Box::new(win.with_id(source_id)))
-                    }
-                    SourceKind::CameraFeed => {
-                        let cam = if target.is_empty() {
-                            CameraCaptureSource::default_or_fallback()
-                        } else {
-                            CameraCaptureSource::from_name_or_id(&target)
-                        };
-                        Some(Box::new(cam.with_id(source_id)))
-                    }
-                    SourceKind::Text => Some(Box::new(
-                        TextSource::new(&name, text_content, font_size, color_rgba, width, height)
-                            .with_id(source_id),
-                    )),
-                    SourceKind::Image => Some(Box::new(
-                        ImageSource::new(&name, file_path).with_id(source_id),
-                    )),
-                    SourceKind::MediaFile => {
-                        let ext = std::path::Path::new(&file_path)
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| e.to_ascii_lowercase())
-                            .unwrap_or_default();
-                        let is_video = matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm");
-                        if is_video {
-                            let mut vid = VideoSource::new(&name, file_path).with_id(source_id);
-                            vid.set_looping(looping);
-                            Some(Box::new(vid))
-                        } else {
-                            Some(Box::new(
-                                ImageSource::new(&name, file_path).with_id(source_id),
-                            ))
-                        }
-                    }
-                    SourceKind::AudioInput => {
-                        let mut aud =
-                            AudioCaptureSource::new_input(&name, &target).with_id(source_id);
-                        aud.set_volume(volume);
-                        aud.set_muted(muted);
-                        Some(Box::new(aud))
-                    }
-                    SourceKind::AudioOutput => {
-                        let mut aud =
-                            AudioCaptureSource::new_output(&name, &target).with_id(source_id);
-                        aud.set_volume(volume);
-                        aud.set_muted(muted);
-                        Some(Box::new(aud))
-                    }
-                    SourceKind::Browser => Some(Box::new(
-                        BrowserSource::new(&url, width, height).with_id(source_id),
-                    )),
-                    _ => Some(Box::new(
-                        ColorSource::new(&name, color_rgba, width, height).with_id(source_id),
-                    )),
-                };
-
-                if let Some(mut src) = source_obj {
-                    if let (Some(dev), Some(q)) = (&self.wgpu_device, &self.wgpu_queue) {
-                        let _ = src.start(dev, q);
-                    }
-                    self.source_registry.write().register(src);
-                }
-
-                // 2. Add to project scene definition and preview working sources
+                // 1. Describe the source in the project model (the single source of truth)
+                let canvas = self.output_dimensions();
                 let src_def = SourceDefinition {
                     id: source_id_str.clone(),
                     name: name.clone(),
@@ -984,13 +768,33 @@ impl ZenocastApp {
                     locked: false,
                     volume,
                     muted,
-                    x: 0.0,
-                    y: 0.0,
+                    x: (canvas.0 as f32 - width as f32) / 2.0,
+                    y: (canvas.1 as f32 - height as f32) / 2.0,
                     width: width as f32,
                     height: height as f32,
                     rotation: 0.0,
+                    settings: crate::project::SourceSettings {
+                        color: color_rgba,
+                        text: text_content,
+                        font_size,
+                        file_path,
+                        url,
+                        looping,
+                        capture_cursor,
+                    },
                     ..Default::default()
                 };
+
+                // 2. Start its live backend
+                let mut backend = crate::live_graph::build_source_backend(&src_def);
+                if let (Some(dev), Some(q)) = (&self.wgpu_device, &self.wgpu_queue) {
+                    if let Err(e) = backend.start(dev, q) {
+                        self.toasts
+                            .warn(format!("'{}' is not available", name), Some(e.to_string()));
+                    }
+                }
+                self.source_registry.write().register(backend);
+
                 if let Some(scene) = self
                     .project
                     .scenes
@@ -1007,31 +811,12 @@ impl ZenocastApp {
 
                 // 3. Add to Compositor scene items and Preview working scene
                 if let Some(ref mut comp) = *self.compositor.write() {
-                    let canvas_w = comp.width() as f32;
-                    let canvas_h = comp.height() as f32;
+                    let (cw, ch) = (comp.width() as f32, comp.height() as f32);
                     let sc_id = string_to_scene_id(sel_scene_id);
-                    let core_method = match src_def.blend_method {
-                        crate::project::BlendingMethod::Linear => zeno_core::BlendingMethod::Linear,
-                        crate::project::BlendingMethod::SrgbOff => {
-                            zeno_core::BlendingMethod::SrgbOff
-                        }
-                    };
                     if let Some(scene) = comp.get_scene_mut(sc_id) {
-                        let item = SceneItem::new(name.clone(), SceneItemSource::Source(source_id))
-                            .with_position(canvas_w / 2.0, canvas_h / 2.0)
-                            .with_scale((width as f32) / canvas_w, (height as f32) / canvas_h)
-                            .with_blend_mode(src_def.blend_mode)
-                            .with_blending_method(core_method)
-                            .with_filters(src_def.filters.clone());
-                        scene.add_item(item);
+                        scene.add_item(crate::live_graph::scene_item_for(&src_def, cw, ch));
                     }
-                    let item = SceneItem::new(name, SceneItemSource::Source(source_id))
-                        .with_position(canvas_w / 2.0, canvas_h / 2.0)
-                        .with_scale((width as f32) / canvas_w, (height as f32) / canvas_h)
-                        .with_blend_mode(src_def.blend_mode)
-                        .with_blending_method(core_method)
-                        .with_filters(src_def.filters.clone());
-                    comp.add_preview_item(item);
+                    comp.add_preview_item(crate::live_graph::scene_item_for(&src_def, cw, ch));
                 }
 
                 self.selected_source_id = Some(source_id_str);
@@ -1066,18 +851,34 @@ impl ZenocastApp {
                     return;
                 }
 
+                let new_settings = crate::project::SourceSettings {
+                    color: color_rgba,
+                    text: text_content,
+                    font_size,
+                    file_path,
+                    url,
+                    looping,
+                    capture_cursor,
+                };
+                let apply = |src: &mut SourceDefinition| {
+                    src.name = name.clone();
+                    src.target = target.clone();
+                    src.width = width as f32;
+                    src.height = height as f32;
+                    src.volume = volume;
+                    src.muted = muted;
+                    src.settings = new_settings.clone();
+                };
+
                 // Update Project / Preview working sources across all referencing instances
+                let mut updated_def: Option<SourceDefinition> = None;
                 if let Some(sources) = self.project.preview_working_sources_mut() {
                     for src in sources
                         .iter_mut()
                         .filter(|s| s.id == id || s.underlying_source_id() == underlying_str)
                     {
-                        src.name = name.clone();
-                        src.target = target.clone();
-                        src.width = width as f32;
-                        src.height = height as f32;
-                        src.volume = volume;
-                        src.muted = muted;
+                        apply(src);
+                        updated_def.get_or_insert_with(|| src.clone());
                     }
                 }
                 for scene in self.project.scenes.iter_mut() {
@@ -1086,75 +887,29 @@ impl ZenocastApp {
                         .iter_mut()
                         .filter(|s| s.id == id || s.underlying_source_id() == underlying_str)
                     {
-                        src.name = name.clone();
-                        src.target = target.clone();
-                        src.width = width as f32;
-                        src.height = height as f32;
-                        src.volume = volume;
-                        src.muted = muted;
+                        apply(src);
+                        updated_def.get_or_insert_with(|| src.clone());
                     }
                 }
 
-                // Update Backend Source properties
-                if let Some(src) = self.source_registry.write().get_mut(src_id) {
-                    src.set_name(name.clone());
-                    let props = match src.kind() {
-                        zeno_media::SourceKind::Color => SourceProperties::Color {
-                            color: color_rgba,
-                            width,
-                            height,
-                        },
-                        zeno_media::SourceKind::DisplayCapture => SourceProperties::Display {
-                            monitor_index: target
-                                .strip_prefix("Display ")
-                                .and_then(|s| s.parse().ok())
-                                .unwrap_or(0),
-                            cursor_visible: capture_cursor,
-                        },
-                        zeno_media::SourceKind::WindowCapture => SourceProperties::Window {
-                            window_title: target.clone(),
-                            cursor_visible: capture_cursor,
-                        },
-                        zeno_media::SourceKind::CameraCapture => SourceProperties::Camera {
-                            device_name: target.clone(),
-                            format_index: 0,
-                            resolution: (width, height),
-                        },
-                        zeno_media::SourceKind::Browser => SourceProperties::Browser {
-                            url: url.clone(),
-                            width,
-                            height,
-                            custom_css: String::new(),
-                        },
-                        zeno_media::SourceKind::Text => SourceProperties::Text {
-                            text: text_content,
-                            font_family: "Inter".into(),
-                            font_size,
-                            color: color_rgba,
-                        },
-                        zeno_media::SourceKind::Image => SourceProperties::Image {
-                            path: file_path,
-                            scale_mode: "Fit".into(),
-                        },
-                        zeno_media::SourceKind::MediaFile => SourceProperties::Video {
-                            path: file_path,
-                            looping,
-                        },
-                        zeno_media::SourceKind::AudioInput => SourceProperties::AudioInput {
-                            device_name: target.clone(),
-                            volume,
-                            muted,
-                        },
-                        zeno_media::SourceKind::AudioOutput => SourceProperties::AudioOutput {
-                            device_name: target.clone(),
-                            volume,
-                            muted,
-                        },
-                        _ => src.properties(),
-                    };
+                // Rebuild the backend so every property change (file, text, colour, device…)
+                // takes effect immediately and consistently.
+                if let Some(def) = updated_def {
+                    let mut backend = crate::live_graph::build_source_backend(&def);
                     if let (Some(dev), Some(q)) = (&self.wgpu_device, &self.wgpu_queue) {
-                        let _ = src.update_properties(&props, dev, q);
+                        if let Err(e) = backend.start(dev, q) {
+                            self.toasts.warn(
+                                format!("'{}' is not available", def.name),
+                                Some(e.to_string()),
+                            );
+                        }
                     }
+                    let mut registry = self.source_registry.write();
+                    let refs = registry.ref_count(src_id).max(1);
+                    if let Some(mut old) = registry.force_unregister(src_id) {
+                        old.stop();
+                    }
+                    registry.register_with_refs(backend, refs);
                 }
 
                 // Update Compositor SceneItems across working preview and program scenes
@@ -2582,16 +2337,7 @@ impl ZenocastApp {
                         .into_iter()
                         .find(|s| &s.id == sel_id)
                     {
-                        self.source_dialog.open_edit(
-                            &src.id,
-                            &src.name,
-                            src.kind,
-                            &src.target,
-                            src.width,
-                            src.height,
-                            src.volume,
-                            src.muted,
-                        );
+                        self.source_dialog.open_edit_definition(&src);
                     }
                 }
             }
@@ -3596,16 +3342,7 @@ impl ZenocastApp {
                 .into_iter()
                 .find(|s| &s.id == edit_id)
             {
-                self.source_dialog.open_edit(
-                    &src.id,
-                    &src.name,
-                    src.kind,
-                    &src.target,
-                    src.width,
-                    src.height,
-                    src.volume,
-                    src.muted,
-                );
+                self.source_dialog.open_edit_definition(&src);
             }
         }
         if trigger_snapshot_undo {

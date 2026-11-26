@@ -382,6 +382,28 @@ impl SourceDialogState {
         };
     }
 
+    /// Opens the Properties modal for a project source, restoring every saved setting.
+    pub fn open_edit_definition(&mut self, def: &crate::project::SourceDefinition) {
+        let settings = crate::live_graph::effective_settings(def);
+        self.open_edit(
+            &def.id, &def.name, def.kind, &def.target, def.width, def.height, def.volume,
+            def.muted,
+        );
+        self.color_rgba = settings.color;
+        self.text_content = settings.text.clone();
+        self.font_size = settings.font_size;
+        self.url = settings.url.clone();
+        self.looping = settings.looping;
+        self.capture_cursor = settings.capture_cursor;
+        if !settings.file_path.is_empty() {
+            self.file_path = settings.file_path.clone();
+            self.media_files = vec![settings.file_path];
+        }
+        if def.kind == SourceKind::DisplayCapture {
+            self.display_index = crate::live_graph::display_index(&def.target);
+        }
+    }
+
     /// Closes the modal.
     pub fn close(&mut self) {
         self.mode = SourceDialogMode::Closed;
@@ -1185,7 +1207,7 @@ impl SourceDialogState {
                                         self.color_rgba[3]
                                     ),
                                     SourceKind::DisplayCapture => {
-                                        format!("Display {}", self.display_index)
+                                        format!("Display {}", self.display_index + 1)
                                     }
                                     SourceKind::WindowCapture => self.window_title.clone(),
                                     SourceKind::CameraFeed => self.camera_device.clone(),

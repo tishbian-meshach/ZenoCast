@@ -558,6 +558,13 @@ impl SceneCompositor {
         }
     }
 
+    /// Removes every scene and aborts any running transition (used when loading a project).
+    pub fn clear_scenes(&mut self) {
+        self.scenes.clear();
+        self.preview_working_scene = None;
+        self.active_transition = None;
+    }
+
     /// Removes a scene by ID from the compositor.
     pub fn remove_scene(&mut self, id: SceneId) {
         self.scenes.remove(&id);
