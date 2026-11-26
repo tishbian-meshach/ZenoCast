@@ -15,10 +15,12 @@ glam = { workspace = true }
 thiserror = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true }
-pollster = { workspace = true }
 image = { workspace = true }
 uuid = { workspace = true }
 ab_glyph = "0.2"
+
+[dev-dependencies]
+pollster = { workspace = true }
 
 [[test]]
 name = "golden_render_test"

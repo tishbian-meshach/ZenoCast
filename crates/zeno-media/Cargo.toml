@@ -15,7 +15,6 @@ image = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
-crossbeam-channel = { workspace = true }
 serde = { workspace = true }
 zeno-engine = { path = "../zeno-engine" }
 

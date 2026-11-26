@@ -7,8 +7,6 @@ license.workspace = true
 description = "Ed25519 offline license verification, seat tracking, and anti-tamper protections for Zenocast."
 
 [dependencies]
-zeno-core = { path = "../zeno-core" }
-zeno-platform = { path = "../zeno-platform" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }

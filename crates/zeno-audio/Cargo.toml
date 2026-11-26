@@ -8,7 +8,6 @@ description = "Multi-track audio capture, mixer, DSP filters, and master meters 
 
 [dependencies]
 zeno-core = { workspace = true }
-zeno-platform = { path = "../zeno-platform" }
 cpal = "0.15"
 rubato = "0.15"
 serde = { workspace = true }
@@ -16,7 +15,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
-crossbeam-channel = { workspace = true }
 uuid = { workspace = true }
 
 [[test]]

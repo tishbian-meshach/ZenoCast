@@ -5477,7 +5477,6 @@ name = "zeno-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
- "crossbeam-channel",
  "parking_lot",
  "rubato",
  "serde",
@@ -5486,7 +5485,6 @@ dependencies = [
  "tracing",
  "uuid",
  "zeno-core",
- "zeno-platform",
 ]
 
 [[package]]
@@ -5557,7 +5555,6 @@ dependencies = [
 name = "zeno-data"
 version = "0.1.0"
 dependencies = [
- "crossbeam-channel",
  "parking_lot",
  "serde",
  "serde_json",
@@ -5612,10 +5609,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "tracing",
  "uuid",
  "zeno-core",
- "zeno-data",
  "zeno-engine",
 ]
 
@@ -5628,8 +5623,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "uuid",
- "zeno-core",
- "zeno-platform",
 ]
 
 [[package]]
@@ -5637,7 +5630,6 @@ name = "zeno-media"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "crossbeam-channel",
  "image",
  "parking_lot",
  "pollster",
@@ -5667,7 +5659,6 @@ dependencies = [
  "tracing",
  "uuid",
  "wgpu",
- "zeno-audio",
  "zeno-core",
  "zeno-platform",
 ]
@@ -5679,7 +5670,6 @@ dependencies = [
  "parking_lot",
  "tracing",
  "windows 0.58.0",
- "zeno-core",
 ]
 
 [[package]]

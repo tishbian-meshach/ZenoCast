@@ -9,7 +9,6 @@ description = "GPU live scene compositing, multi-scene management, and transitio
 [dependencies]
 zeno-core = { workspace = true }
 zeno-engine = { path = "../zeno-engine" }
-zeno-media = { path = "../zeno-media" }
 zeno-data = { path = "../zeno-data" }
 zeno-format = { path = "../zeno-format" }
 wgpu = { workspace = true }
@@ -23,6 +22,7 @@ parking_lot = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+zeno-media = { path = "../zeno-media" }
 tempfile = { workspace = true }
 pollster = { workspace = true }
 image = { workspace = true }

@@ -7,11 +7,10 @@ license.workspace = true
 description = "Platform-specific Windows API integrations, COM wrappers, and unsafe hooks for Zenocast."
 
 [dependencies]
-zeno-core = { path = "../zeno-core" }
 parking_lot = { workspace = true }
-tracing = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+tracing = { workspace = true }
 windows = { workspace = true, features = [
     "Foundation",
     "Win32_Foundation",

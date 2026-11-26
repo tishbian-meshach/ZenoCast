@@ -7,8 +7,6 @@ license.workspace = true
 description = "Hardware encoding, RTMP/SRT streaming, and recording pipeline for Zenocast."
 
 [dependencies]
-zeno-core = { path = "../zeno-core" }
-zeno-audio = { path = "../zeno-audio" }
 wgpu = { workspace = true }
 bytemuck = { workspace = true }
 crossbeam-channel = { workspace = true }
@@ -28,6 +26,7 @@ ndi = []
 spout = []
 
 [dev-dependencies]
+zeno-core = { path = "../zeno-core" }
 tempfile = { workspace = true }
 
 [[test]]
