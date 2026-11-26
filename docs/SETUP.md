@@ -1,47 +1,48 @@
-# Zenocast: Development Environment Setup
+# Development setup
 
-Zenocast targets **Windows 10/11 x64** using the Rust stable MSVC toolchain.
+Zenocast is a Rust workspace (stable toolchain). It builds natively on Windows 10/11 and
+Linux. Screen, window and camera capture are Windows-only; everything else works on both.
 
-## Prerequisites
+## Runtime dependency: FFmpeg
 
-Run PowerShell as Administrator to install required dependencies:
+Recording, streaming and video playback call the `ffmpeg` and `ffprobe` executables. Install
+FFmpeg and make sure both are on `PATH`, or place them next to `zenocast(.exe)`, or point
+`ZENOCAST_FFMPEG` / `ZENOCAST_FFPROBE` at them. No FFmpeg development libraries are needed.
+
+## Windows
 
 ```powershell
-# Core build tools and runtimes
 winget install --id Rustlang.Rustup -e
 winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-winget install --id Git.Git -e
-winget install --id LLVM.LLVM -e
-winget install --id Kitware.CMake -e
-winget install --id Microsoft.EdgeWebView2Runtime -e
-
-# Toolchain setup
+winget install --id Gyan.FFmpeg -e
 rustup default stable
 rustup component add clippy rustfmt
-
-# FFmpeg development libraries via vcpkg
-git clone https://github.com/microsoft/vcpkg $env:USERPROFILE\vcpkg
-& $env:USERPROFILE\vcpkg\bootstrap-vcpkg.bat
-& $env:USERPROFILE\vcpkg\vcpkg install ffmpeg[core,avcodec,avformat,avfilter,swscale,swresample,nvcodec,amf,qsv,x264,srt]:x64-windows
-[Environment]::SetEnvironmentVariable("VCPKG_ROOT", "$env:USERPROFILE\vcpkg", "User")
-[Environment]::SetEnvironmentVariable("FFMPEG_DIR", "$env:USERPROFILE\vcpkg\installed\x64-windows", "User")
-
-# Additional cargo tools
-cargo install cargo-nextest cargo-deny cargo-wix
 ```
 
-## Building the Workspace
+## Linux (Debian/Ubuntu)
 
-```powershell
-# Build all workspace crates
-cargo build --workspace
+```bash
+curl https://sh.rustup.rs -sSf | sh
+sudo apt install build-essential pkg-config libasound2-dev libgtk-3-dev ffmpeg \
+                 libxkbcommon-dev libwayland-dev
+```
 
-# Run formatting check
+`libasound2-dev` is needed by the audio engine (cpal) and `libgtk-3-dev` by native file
+dialogs. Desktop audio capture uses a PulseAudio/PipeWire "monitor" input.
+
+## Build, run, test
+
+```bash
+cargo run -p zeno-app            # debug build of the studio
+cargo run -p zeno-app --release  # optimised build
 cargo fmt --all -- --check
-
-# Run linter
-cargo clippy --workspace --all-targets -- -D warnings
-
-# Run all unit and integration tests
+cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
+
+Tests that need a GPU fall back to a software rasteriser; real-time frame-budget assertions
+are skipped there. Tests that need FFmpeg are skipped when it is not installed.
+
+User preferences (stream key, remote API settings, last project) live in
+`%APPDATA%\Zenocast` on Windows and `~/.zenocast` elsewhere (override with
+`ZENOCAST_CONFIG_DIR`). Recordings default to `Videos/Zenocast`.

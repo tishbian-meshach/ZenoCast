@@ -1199,3 +1199,15 @@ The v1.0 specification omitted a formal filter pipeline. Based on REA analysis o
 
 
 
+
+## 2026-11-26: Refurbishment — real outputs, honest sources, redesigned studio
+
+- **Outputs were simulated.** The studio built its `OutputManager` in dry-run mode and no code fed it frames, so recording and streaming produced nothing while the UI showed fake telemetry. Replaced with `zeno_output::OutputSession`: one supervised FFmpeg process per output, RGBA frames on stdin (paced by a writer thread), 48 kHz stereo PCM over loopback TCP, stats parsed from `-progress`, non-blocking start/stop, FFmpeg errors surfaced with stream keys redacted. Program frames come from an async staging-buffer readback ring (`readback.rs`). The old `pipeline`/`service` modules remain only for the YouTube helpers and their tests.
+- **Audio was never captured.** Added `zeno_audio::AudioEngine` (cpal capture per source, conversion to 48 kHz stereo, 10 ms mixing thread, gain/mute, meters, drift trimming). Audio follows the program scene. Audio sources no longer draw a fake meter on the video canvas.
+- **Project sources were placeholders.** Startup registered every project source as a coloured rectangle and Open Project recreated none. Sources now persist kind-specific `SourceSettings`, and `live_graph` rebuilds (or reconciles, for undo/redo) backends and compositor scenes from the project as the single source of truth.
+- **Honesty over simulation.** Unavailable sources show a "no signal" slate explaining why (missing device, file, FFmpeg, platform) instead of simulated camera bars, a fake web scoreboard or nothing. Web page sources are hidden until a browser engine exists; unimplemented shortcuts are no longer listed.
+- **Text.** Both the engine and text sources use bundled Inter faces through `zeno_engine::render::fonts` (ab_glyph) instead of an 8×12 bitmap table. Text sources resolve `{live.data}` placeholders.
+- **Live editing.** A "Motion Graphics" source renders the Overlay Editor composition on air every frame; the editor canvas displays the same GPU render. Layer positions keep the engine's top-left convention; the gizmo converts at its boundary.
+- **Cross-platform build.** `zeno-platform` split into shared types, a `cfg(windows)` backend and a portable fallback, so the workspace builds, runs and tests on Linux too.
+- **Remote API.** The control server was never started and only flipped flags. It now runs by default, queues validated `ControlCommand`s executed by the studio, and publishes real state.
+- **UI.** New design tokens (neutral dark surfaces, one indigo accent, tally colours), Inter UI font, new chrome, Settings with working controls, Control Room, toasts, confirmations, non-blocking file dialogs, autosave with crash restore. `docs/UI_AUDIT.md` was removed: it marked many non-functional controls as verified.

@@ -1,169 +1,81 @@
 # Zenocast Remote Control API
 
-Zenocast exposes a high-performance HTTP and WebSocket control server on `127.0.0.1:4466` for remote control, tally indicators, Bitfocus Companion integrations, Stream Deck profiles, and automated scoreboards.
+Zenocast runs a small HTTP + WebSocket server for Stream Deck, Bitfocus Companion, score
+tools and scripts. It is on by default at `http://127.0.0.1:4466` (loopback only) and is
+configured in **Settings → Remote Control** (enable/disable, port, optional token).
 
----
+How it works:
 
-## 1. Authentication
+- Requests that change something (switch scene, start a stream…) are validated and **queued**;
+  the studio executes them on its next frame through exactly the same code paths as the UI.
+  The response says `"status": "queued"`.
+- Status endpoints and WebSocket events report the studio's **real** state (the scene actually
+  on program, whether a stream is actually running).
+- Every route is available as `/api/v1/<route>` and, for older clients, `/<route>`.
+- All responses are JSON and include `Access-Control-Allow-Origin: *`.
 
-Authentication is optional and can be enabled by setting a bearer token in studio settings or environment variables (`ZENOCAST_API_TOKEN`).
+## Authentication
 
-When enabled, provide the token either as an HTTP Authorization header:
+Off by default. When a token is set in Settings, send it with every request:
+
 ```http
-Authorization: Bearer <your_token>
-```
-or as a URL query parameter:
-```
-http://127.0.0.1:4466/api/v1/status?token=<your_token>
+Authorization: Bearer <token>
 ```
 
----
+or as a query parameter: `http://127.0.0.1:4466/api/v1/status?token=<token>`.
+Requests without it get `401 {"error": "Unauthorized"}`.
 
-## 2. HTTP REST Endpoints
+## Endpoints
 
-### 2.1 Studio Health and Status
-- **Method:** `GET`
-- **Route:** `/api/v1/status` (or `/status`)
-- **Response:**
-  ```json
-  {
-    "status": "ok",
-    "version": "0.1.0",
-    "current_scene": "Live Match",
-    "is_streaming": true,
-    "is_recording": false,
-    "store_keys": 42
-  }
-  ```
+| Method | Route | Body | Effect |
+| --- | --- | --- | --- |
+| GET | `/api/v1/status` | – | Program scene, streaming/recording state, version |
+| GET | `/api/v1/scenes` | – | Scene names in project order and the program scene |
+| POST | `/api/v1/scene/switch` | `{"scene_name": "Live"}` | Takes the scene to program (with the active transition in Studio Mode). Unknown names return `404` with the list of scenes |
+| POST | `/api/v1/transition` | `{"type": "cut"}` or `{"type": "auto"}` | Cut, or run the active transition from preview to program |
+| POST | `/api/v1/stream/start`, `/api/v1/stream/stop` | – | Start/stop streaming to the configured service |
+| POST | `/api/v1/record/start`, `/api/v1/record/stop` | – | Start/stop recording (timestamped file in the recordings folder) |
+| POST | `/api/v1/data/set` | `{"path": "match.team1.score", "value": 2}` | Sets a live data value (applied immediately) |
+| GET | `/api/v1/data/get?path=match.team1.score` | – | Reads a live data value (`404` if missing) |
+| POST | `/api/v1/overlay/trigger` | `{"overlay_id": "lower_third", "action": "play_in"}` | Stores the trigger as live data `overlays.<id>.last_action` and broadcasts it |
 
-### 2.2 Scene Listing
-- **Method:** `GET`
-- **Route:** `/api/v1/scenes` (or `/scenes`)
-- **Response:**
-  ```json
-  {
-    "scenes": [
-      "Starting Soon",
-      "Live Match",
-      "Caster Desk",
-      "Break",
-      "Ending"
-    ],
-    "active_scene": "Live Match"
-  }
-  ```
+### Examples
 
-### 2.3 Switch Scene
-- **Method:** `POST`
-- **Route:** `/api/v1/scene/switch` (or `/scene/switch`)
-- **Payload:**
-  ```json
-  {
-    "scene_name": "Caster Desk",
-    "transition": "fade"
-  }
-  ```
-- **Example cURL:**
-  ```bash
-  curl -X POST http://127.0.0.1:4466/api/v1/scene/switch \
-    -H "Content-Type: application/json" \
-    -d "{\"scene_name\": \"Caster Desk\"}"
-  ```
-
-### 2.4 Update Live Data Store
-- **Method:** `POST`
-- **Route:** `/api/v1/data/set` (or `/data/set`)
-- **Payload:**
-  ```json
-  {
-    "path": "scoreboard.team1.score",
-    "value": 15
-  }
-  ```
-- **Example cURL:**
-  ```bash
-  curl -X POST http://127.0.0.1:4466/api/v1/data/set \
-    -H "Content-Type: application/json" \
-    -d "{\"path\": \"scoreboard.team1.score\", \"value\": 15}"
-  ```
-- *Note:* Any on-air motion-graphics overlay bound to `{scoreboard.team1.score}` immediately updates within the next render frame.
-
-### 2.5 Query Data Value
-- **Method:** `GET`
-- **Route:** `/api/v1/data/get?path=scoreboard.team1.score` (or `/data/get?path=...`)
-- **Response:**
-  ```json
-  {
-    "status": "ok",
-    "path": "scoreboard.team1.score",
-    "value": 15
-  }
-  ```
-
-### 2.6 Trigger Overlay Animation
-- **Method:** `POST`
-- **Route:** `/api/v1/overlay/trigger` (or `/overlay/trigger`)
-- **Payload:**
-  ```json
-  {
-    "overlay_id": "lower_third",
-    "action": "play_in"
-  }
-  ```
-- Actions: `play_in`, `play_out`, `toggle`.
-
-### 2.7 Stream and Record Control
-- `POST /stream/start` – Initiates RTMP live broadcast.
-- `POST /stream/stop` – Concludes RTMP broadcast.
-- `POST /record/start` – Begins MKV local capture.
-- `POST /record/stop` – Stops local recording and remuxes to MP4.
-
----
-
-## 3. WebSocket Real-Time Push Events
-
-Connect to:
-```
-ws://127.0.0.1:4466/ws
+```bash
+curl http://127.0.0.1:4466/api/v1/status
+curl -X POST http://127.0.0.1:4466/api/v1/scene/switch -d '{"scene_name":"Be Right Back"}'
+curl -X POST http://127.0.0.1:4466/api/v1/data/set -d '{"path":"match.team1.score","value":2}'
+curl -X POST http://127.0.0.1:4466/api/v1/record/start
 ```
 
-Zenocast streams JSON events to all connected clients:
+## Live data and on-air text
 
-1. **Data Change:**
-   ```json
-   {
-     "event": "data_change",
-     "data": {
-       "path": "scoreboard.team1.score",
-       "value": 15
-     }
-   }
-   ```
-2. **Scene Change:**
-   ```json
-   {
-     "event": "scene_change",
-     "data": {
-       "scene": "Caster Desk"
-     }
-   }
-   ```
-3. **Stream Status:**
-   ```json
-   {
-     "event": "stream_status",
-     "data": {
-       "streaming": true
-     }
-   }
-   ```
+Live data is the key/value store edited in the **Control Room**. Any Text source can show it
+with `{placeholders}`, for example a scoreboard text of
+`{match.team1.name}  {match.team1.score} : {match.team2.score}  {match.team2.name}`.
+When a value changes (from the Control Room, the API, or a script) the text on air updates on
+the next frame. Live data is saved with the project. Use `{{` and `}}` for literal braces.
 
----
+The starter project uses `match.title`, `match.team1.name`, `match.team1.score`,
+`match.team2.name` and `match.team2.score`.
 
-## 4. Bitfocus Companion & Stream Deck Setup
+## WebSocket events
 
-1. In Bitfocus Companion, add an **HTTP: Generic** connection targeting `http://127.0.0.1:4466`.
-2. Configure button actions:
-   - **Score +1:** `POST /api/v1/data/set` with `{"path": "scoreboard.team1.score", "value": ...}`
-   - **Switch to Casters:** `POST /api/v1/scene/switch` with `{"scene_name": "Caster Desk"}`
-   - **Toggle Lower Third:** `POST /api/v1/overlay/trigger` with `{"overlay_id": "lower_third", "action": "toggle"}`
+Connect to `ws://127.0.0.1:4466/ws` (add `?token=` if a token is set). Events are JSON text
+frames of the form `{"event": "...", "data": {...}}`:
+
+| Event | Data |
+| --- | --- |
+| `scene_change` | `{"scene": "Live"}`: the program scene changed |
+| `scenes_changed` | `{"scenes": [...]}`: scenes were added, removed, renamed or reordered |
+| `stream_status` | `{"streaming": true}` |
+| `record_status` | `{"recording": false}` |
+| `data_change` | `{"path": "...", "value": ...}`: a value was set through the API |
+| `overlay_trigger` | `{"overlay_id": "...", "action": "..."}` |
+
+## Bitfocus Companion / Stream Deck
+
+Add an **HTTP: Generic** connection to `http://127.0.0.1:4466` and use POST actions, e.g.
+**Score +1** → `/api/v1/data/set`, **Take Live scene** → `/api/v1/scene/switch`,
+**Go live** → `/api/v1/stream/start`. Use the WebSocket for tally (`scene_change`,
+`stream_status`, `record_status`).

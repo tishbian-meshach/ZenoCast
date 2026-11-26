@@ -1,35 +1,74 @@
 # Zenocast
 
-An esports broadcast studio: OBS-style live production plus a built-in motion-graphics editor with its own file format (`.arx`). Everything is edited and streamed from one app, with no export step. What you edit is exactly what goes on air.
+A live production studio with a motion-graphics editor built in. Switch scenes, mix audio,
+record and stream like you would in OBS, and edit your on-air graphics in the same app:
+what you change in the Overlay Editor is what goes on air, with no export step.
 
-## Features
+## What it does
 
-- **Live Production**: Display/window capture, camera feeds, scene compositor, configurable transitions, 6-track audio mixer, hardware video encoding, RTMP/SRT streaming, and direct YouTube integration.
-- **Overlay & Screen Editor**: Motion-graphics authoring with `.arx` container format, keyframes, bezier curves, separate In/Loop/Out lifecycles, shape vectors, text shaping, GPU particles, and Rhai expressions.
-- **Esports Control Layer**: Live data store, scoreboard controllers, automated roster and match data bindings, spreadsheet synchronization (Excel, CSV, Google Sheets), and remote control HTTP/WebSocket API.
-- **Licensing & Platform Security**: Offline-first Ed25519 signature verification, seat management, and binary integrity protections.
+**Studio**
+- Scenes and sources: display, window and camera capture (Windows), media files (video,
+  images, GIFs), text, colour, motion graphics, microphone and desktop audio.
+- Program monitor, or Studio Mode with Preview / Program, CUT, AUTO and a T-bar.
+  Transitions: Cut, Fade, Dip to Black, Slide, Wipe.
+- On-canvas transform gizmo, layer ordering, filters (colour correction, chroma key, blur,
+  sharpen, crop, mask), blend modes, undo/redo.
+- Audio mixer with real capture (cpal: WASAPI incl. desktop loopback on Windows, ALSA /
+  PulseAudio / PipeWire monitors on Linux), live peak meters, faders and mute. Audio follows
+  the scene on program.
 
-## Architecture
+**Output**
+- Recording to MKV / MP4 / MOV / FLV / TS and streaming to YouTube, Twitch, Kick, Facebook
+  or any RTMP(S)/SRT server, through a supervised FFmpeg process per output.
+- Encoders: x264/x265, NVENC, AMF, Quick Sync (auto-detected), CBR / VBR / CQP.
+- Live encoder telemetry (bitrate, fps, dropped frames, speed) and clear errors when
+  something fails. Stream keys are stored per machine, never in project files.
 
-Zenocast is built as a modular multi-crate Rust workspace targeting Windows 10/11 x64:
+**Overlay Editor**
+- Text, shapes, images and particles with keyframes, curve editor, In/Loop/Out regions and
+  Rhai expressions. The canvas shows the actual GPU render that a **Motion Graphics** source
+  puts on air.
 
-- `zeno-core`: Primitive types, math, time, and `Property<T>`.
-- `zeno-engine`: Pure scene graph, evaluation pipeline, and render list generation.
-- `zeno-format`: `.arx` zip container pack/unpack and migrations.
-- `zeno-import`: PSD and Lottie file importers.
-- `zeno-script`: Sandboxed Rhai expression runtime.
-- `zeno-data`: Live reactive data store and spreadsheet bindings.
-- `zeno-media`: Video capture devices, screen capture, media playback.
-- `zeno-audio`: WASAPI audio engine, filters, and mixer.
-- `zeno-compositor`: Real-time GPU scene compositor and screen transition system.
-- `zeno-output`: Hardware encoders (NVENC, AMF, QSV, x264) and RTMP/SRT muxer.
-- `zeno-control`: HTTP/WebSocket API and global hotkey control.
-- `zeno-platform`: Windows API bindings and hardware abstractions.
-- `zeno-license`: License validation, integrity self-checks, and device fingerprinting.
-- `zeno-ui`: Egui broadcast control room and motion-graphics editor.
-- `zeno-app`: Live studio desktop executable.
-- `zeno-cli`: Headless rendering and validation command-line tool.
+**Control Room**
+- Big scene tiles for one-click switching, Go Live / Record, a match scoreboard, and a live
+  data editor. Text sources can show live data with `{placeholders}` (for example
+  `{match.team1.score}`) and update on air instantly.
+- Remote control HTTP + WebSocket API for Stream Deck, Companion and scripts
+  ([docs/API.md](docs/API.md)).
 
-## Building and Setup
+**Quality of life**
+- A ready-made starter show, autosave with crash recovery, unsaved-changes and
+  quit-while-live confirmations, toasts for everything that happens in the background, and
+  "no signal" slates that explain why a source has no picture.
 
-Refer to [SETUP.md](docs/SETUP.md) for toolchain prerequisites and build instructions.
+## Requirements
+
+- Windows 10/11 x64 (full feature set) or Linux (everything except screen, window and camera
+  capture).
+- [FFmpeg](https://ffmpeg.org) with `ffprobe` on `PATH` (or next to the executable, or set
+  `ZENOCAST_FFMPEG` / `ZENOCAST_FFPROBE`) for recording, streaming and video playback.
+
+## Building
+
+See [docs/SETUP.md](docs/SETUP.md). In short: `cargo run -p zeno-app --release`.
+
+## Workspace
+
+| Crate | Purpose |
+| --- | --- |
+| `zeno-core` | Primitive types, maths, time, `Property<T>` |
+| `zeno-engine` | Motion-graphics model, evaluation and GPU renderer (incl. text) |
+| `zeno-format` | `.arx` container format and migrations |
+| `zeno-import` | PSD and Lottie importers |
+| `zeno-script` | Sandboxed Rhai expressions |
+| `zeno-data` | Live data store, rosters, spreadsheet bindings |
+| `zeno-media` | Sources (capture, media, text, colour) and "no signal" slates |
+| `zeno-audio` | Audio capture/mixing engine, meters, DSP filters |
+| `zeno-compositor` | GPU scene compositor, transitions, filters |
+| `zeno-output` | FFmpeg output sessions, GPU readback, encoders |
+| `zeno-control` | Remote control HTTP/WebSocket API |
+| `zeno-platform` | Windows capture backend (portable fallback elsewhere), FFmpeg discovery |
+| `zeno-license` | Offline license validation |
+| `zeno-ui-hot` / `zeno-ui` | The studio UI |
+| `zeno-app` | Desktop executable |
+| `zeno-cli` | Headless rendering / validation tool |
