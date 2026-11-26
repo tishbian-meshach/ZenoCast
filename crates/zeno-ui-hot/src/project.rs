@@ -116,6 +116,10 @@ pub struct SourceSettings {
     pub looping: bool,
     /// Draw the mouse cursor into display/window captures.
     pub capture_cursor: bool,
+    /// Typeface for Text sources (one of `zeno_media::FONT_FAMILIES`).
+    pub font_family: String,
+    /// Horizontal alignment for Text sources: "left", "center" or "right".
+    pub text_align: String,
 }
 
 impl Default for SourceSettings {
@@ -128,6 +132,8 @@ impl Default for SourceSettings {
             url: String::new(),
             looping: true,
             capture_cursor: true,
+            font_family: zeno_media::DEFAULT_FONT.to_string(),
+            text_align: "center".to_string(),
         }
     }
 }

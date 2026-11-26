@@ -109,6 +109,10 @@ pub struct ZenocastApp {
     pub t_bar_progress: f32,
     /// Autosaver instance
     pub autosaver: Autosaver,
+    /// Whether the T-bar is currently holding a manual transition
+    pub t_bar_engaged: bool,
+    /// Time of the previous compositor tick (for real transition timing)
+    pub last_engine_tick: Option<Instant>,
     /// Live recording / streaming sessions
     pub outputs: crate::outputs::StudioOutputs,
     /// Operator notifications
@@ -274,6 +278,8 @@ impl ZenocastApp {
             autosaver: Autosaver::new(
                 &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ),
+            t_bar_engaged: false,
+            last_engine_tick: None,
             outputs: Default::default(),
             toasts: Default::default(),
             wizard: {
@@ -363,6 +369,8 @@ impl ZenocastApp {
             transition_duration_ms: 300,
             t_bar_progress: 0.0,
             autosaver: Autosaver::new(&std::env::temp_dir().join("zenocast-headless")),
+            t_bar_engaged: false,
+            last_engine_tick: None,
             outputs: Default::default(),
             toasts: Default::default(),
             wizard: {
@@ -781,6 +789,7 @@ impl ZenocastApp {
                         url,
                         looping,
                         capture_cursor,
+                        ..Default::default()
                     },
                     ..Default::default()
                 };
@@ -859,15 +868,24 @@ impl ZenocastApp {
                     url,
                     looping,
                     capture_cursor,
+                    ..Default::default()
                 };
                 let apply = |src: &mut SourceDefinition| {
+                    let (font, align) = (
+                        src.settings.font_family.clone(),
+                        src.settings.text_align.clone(),
+                    );
                     src.name = name.clone();
                     src.target = target.clone();
                     src.width = width as f32;
                     src.height = height as f32;
                     src.volume = volume;
                     src.muted = muted;
-                    src.settings = new_settings.clone();
+                    src.settings = crate::project::SourceSettings {
+                        font_family: font,
+                        text_align: align,
+                        ..new_settings.clone()
+                    };
                 };
 
                 // Update Project / Preview working sources across all referencing instances
@@ -2595,24 +2613,32 @@ impl ZenocastApp {
                     }
                 }
 
-                if self.t_bar_progress > 0.0 && self.t_bar_progress < 1.0 {
-                    let from = comp.program_scene();
-                    let to = comp.preview_scene();
-                    let def = comp.resolve_transition(from, to);
-                    let _ = comp.render_transition_preview(
-                        from,
-                        to,
-                        &def,
-                        self.t_bar_progress,
-                        &frame_views,
-                    );
-                } else {
-                    let was_transitioning = comp.is_transition_active();
-                    let _ = comp.render_frame(&frame_views, 1.0 / 60.0);
-                    if was_transitioning && !comp.is_transition_active() {
-                        self.project.commit_preview_working_sources();
-                        self.project.active_scene_id = self.project.preview_scene_id.clone();
+                // Manual T-bar: drive the compositor's transition directly so the program
+                // output keeps rendering (and is what goes to air) while the bar is held.
+                let tbar = self.t_bar_progress;
+                if tbar > 0.0 && tbar < 1.0 {
+                    comp.set_t_bar(tbar);
+                    self.t_bar_engaged = true;
+                } else if self.t_bar_engaged {
+                    self.t_bar_engaged = false;
+                    if tbar <= 0.0 && comp.is_transition_active() {
+                        comp.set_t_bar(0.0);
                     }
+                }
+
+                let now = Instant::now();
+                let dt = self
+                    .last_engine_tick
+                    .map(|t| now.duration_since(t).as_secs_f64())
+                    .unwrap_or(1.0 / 60.0)
+                    .clamp(0.0, 0.25);
+                self.last_engine_tick = Some(now);
+
+                let was_transitioning = comp.is_transition_active();
+                let _ = comp.render_frame(&frame_views, dt);
+                if was_transitioning && !comp.is_transition_active() {
+                    self.project.commit_preview_working_sources();
+                    self.project.active_scene_id = self.project.preview_scene_id.clone();
                 }
             }
             ctx.request_repaint();

@@ -4,6 +4,7 @@ use crate::error::SourceError;
 use crate::source::{Source, SourceKind, SourceProperties, VideoFrame};
 use crate::texture_buffer::DoubleBufferedTexture;
 use wgpu::{Device, Queue};
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use zeno_core::SourceId;
 
 /// Formatted text rendering source.
@@ -13,6 +14,8 @@ pub struct TextSource {
     text: String,
     font_size: f32,
     color_rgba: [f32; 4],
+    font_family: String,
+    align: TextAlign,
     width: u32,
     height: u32,
     active: bool,
@@ -35,8 +38,10 @@ impl TextSource {
             id: SourceId::new(),
             name: name.into(),
             text: text.into(),
-            font_size: font_size.clamp(10.0, 200.0),
+            font_size: font_size.clamp(6.0, 400.0),
             color_rgba,
+            font_family: DEFAULT_FONT.to_string(),
+            align: TextAlign::Center,
             width: width.max(64),
             height: height.max(32),
             active: false,
@@ -52,6 +57,20 @@ impl TextSource {
         self
     }
 
+    /// Selects the typeface (see [`FONT_FAMILIES`]). Unknown names fall back to the default.
+    pub fn with_font(mut self, family: impl Into<String>) -> Self {
+        self.font_family = family.into();
+        self.dirty = true;
+        self
+    }
+
+    /// Sets horizontal alignment inside the source box.
+    pub fn with_align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self.dirty = true;
+        self
+    }
+
     /// Update text content.
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.text = text.into();
@@ -63,70 +82,143 @@ impl TextSource {
         &self.text
     }
 
-    /// Render text string into RGBA pixel memory.
+    /// Rasterises the text with anti-aliased glyphs, shrinking it to fit the box if needed.
     fn rasterize_text(&mut self) {
-        let w = self.width;
-        let h = self.height;
-        let buf_size = (w * h * 4) as usize;
-        self.raw_buffer.resize(buf_size, 0);
-        // Clear transparent
-        self.raw_buffer.fill(0);
+        let (w, h) = (self.width as usize, self.height as usize);
+        self.raw_buffer.clear();
+        self.raw_buffer.resize(w * h * 4, 0);
+        if self.text.trim().is_empty() {
+            return;
+        }
 
-        let scale = (self.font_size / 16.0).max(1.0);
-        let char_w = (10.0 * scale).round() as u32;
-        let char_h = (16.0 * scale).round() as u32;
+        let font = font_for(&self.font_family);
+        let lines: Vec<&str> = self.text.lines().collect();
+        let measure = |px: f32| -> (Vec<f32>, f32, f32) {
+            let sf = font.as_scaled(PxScale::from(px));
+            let widths = lines.iter().map(|l| line_width(&sf, l)).collect();
+            let line_h = sf.height() + sf.line_gap();
+            (widths, line_h, sf.ascent())
+        };
 
-        let [cr, cg, cb, ca] = [
-            (self.color_rgba[0] * 255.0).clamp(0.0, 255.0) as u8,
-            (self.color_rgba[1] * 255.0).clamp(0.0, 255.0) as u8,
-            (self.color_rgba[2] * 255.0).clamp(0.0, 255.0) as u8,
-            (self.color_rgba[3] * 255.0).clamp(0.0, 255.0) as u8,
+        let margin = (self.font_size * 0.15).clamp(2.0, 24.0);
+        let avail_w = (w as f32 - 2.0 * margin).max(1.0);
+        let avail_h = (h as f32 - 2.0 * margin).max(1.0);
+        let mut px = self.font_size;
+        let (widths, line_h, _) = measure(px);
+        let widest = widths.iter().copied().fold(0.0_f32, f32::max);
+        let total_h = line_h * lines.len() as f32;
+        let fit = (avail_w / widest.max(1.0)).min(avail_h / total_h.max(1.0)).min(1.0);
+        if fit < 1.0 {
+            px *= fit;
+        }
+        let (widths, line_h, ascent) = measure(px);
+        let sf = font.as_scaled(PxScale::from(px));
+        let total_h = line_h * lines.len() as f32;
+
+        let color = [
+            (self.color_rgba[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (self.color_rgba[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (self.color_rgba[2].clamp(0.0, 1.0) * 255.0).round() as u8,
         ];
+        let alpha = self.color_rgba[3].clamp(0.0, 1.0);
 
-        let mut cursor_y = 8u32;
-
-        for line in self.text.split('\n') {
-            let mut cursor_x = 8u32;
+        let mut baseline = (h as f32 - total_h) / 2.0 + ascent;
+        for (line, lw) in lines.iter().zip(widths) {
+            let mut x = match self.align {
+                TextAlign::Left => margin,
+                TextAlign::Center => (w as f32 - lw) / 2.0,
+                TextAlign::Right => w as f32 - margin - lw,
+            };
+            let mut prev: Option<ab_glyph::GlyphId> = None;
             for ch in line.chars() {
-                if cursor_x + char_w >= w {
-                    break;
+                let gid = sf.glyph_id(ch);
+                if let Some(p) = prev {
+                    x += sf.kern(p, gid);
                 }
-                if ch != ' ' {
-                    let mask = get_glyph_bitmap(ch);
-                    for (row, &mask_byte) in mask.iter().enumerate() {
-                        let y_start = cursor_y + (row as f32 * scale).round() as u32;
-                        let y_end = (cursor_y + ((row + 1) as f32 * scale).round() as u32).min(h);
-
-                        for col in 0..8 {
-                            if (mask_byte & (1 << (7 - col))) != 0 {
-                                let x_start = cursor_x + (col as f32 * scale).round() as u32;
-                                let x_end =
-                                    (cursor_x + ((col + 1) as f32 * scale).round() as u32).min(w);
-
-                                for py in y_start..y_end {
-                                    let row_offset = (py * w * 4) as usize;
-                                    for px in x_start..x_end {
-                                        let offset = row_offset + (px * 4) as usize;
-                                        if offset + 3 < self.raw_buffer.len() {
-                                            self.raw_buffer[offset] = cr;
-                                            self.raw_buffer[offset + 1] = cg;
-                                            self.raw_buffer[offset + 2] = cb;
-                                            self.raw_buffer[offset + 3] = ca;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                let glyph = gid.with_scale_and_position(px, ab_glyph::point(x, baseline));
+                x += sf.h_advance(gid);
+                prev = Some(gid);
+                let Some(outlined) = font.outline_glyph(glyph) else {
+                    continue;
+                };
+                let bounds = outlined.px_bounds();
+                let buf = &mut self.raw_buffer;
+                outlined.draw(|gx, gy, cov| {
+                    let px_x = bounds.min.x as i32 + gx as i32;
+                    let px_y = bounds.min.y as i32 + gy as i32;
+                    if px_x < 0 || px_y < 0 || px_x as usize >= w || px_y as usize >= h {
+                        return;
                     }
-                }
-                cursor_x += char_w;
+                    let o = (px_y as usize * w + px_x as usize) * 4;
+                    let a = (cov.clamp(0.0, 1.0) * alpha * 255.0).round() as u8;
+                    if a > buf[o + 3] {
+                        buf[o] = color[0];
+                        buf[o + 1] = color[1];
+                        buf[o + 2] = color[2];
+                        buf[o + 3] = a;
+                    }
+                });
             }
-            cursor_y += char_h + 4;
-            if cursor_y + char_h >= h {
-                break;
-            }
+            baseline += line_h;
         }
     }
+}
+
+/// Horizontal text alignment inside a text source's box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl TextAlign {
+    /// Parses `"left" | "center" | "right"` (case-insensitive), defaulting to centre.
+    pub fn parse(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "left" => Self::Left,
+            "right" => Self::Right,
+            _ => Self::Center,
+        }
+    }
+}
+
+/// Typeface used when none (or an unknown one) is requested.
+pub const DEFAULT_FONT: &str = "Inter Display Bold";
+
+/// Bundled typefaces available to text sources (SIL Open Font License, see assets/fonts).
+pub const FONT_FAMILIES: &[&str] = &[
+    "Inter",
+    "Inter Medium",
+    "Inter SemiBold",
+    "Inter Display Bold",
+    "Inter Display Black",
+];
+
+fn font_for(family: &str) -> FontRef<'static> {
+    let bytes: &'static [u8] = match family {
+        "Inter" => include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
+        "Inter Medium" => include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
+        "Inter SemiBold" => include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
+        "Inter Display Black" => include_bytes!("../../../assets/fonts/InterDisplay-Black.ttf"),
+        _ => include_bytes!("../../../assets/fonts/InterDisplay-Bold.ttf"),
+    };
+    FontRef::try_from_slice(bytes).expect("bundled font is valid")
+}
+
+fn line_width<F: Font, SF: ScaleFont<F>>(sf: &SF, line: &str) -> f32 {
+    let mut width = 0.0;
+    let mut prev = None;
+    for ch in line.chars() {
+        let gid = sf.glyph_id(ch);
+        if let Some(p) = prev {
+            width += sf.kern(p, gid);
+        }
+        width += sf.h_advance(gid);
+        prev = Some(gid);
+    }
+    width
 }
 
 impl Source for TextSource {
@@ -161,7 +253,7 @@ impl Source for TextSource {
     fn properties(&self) -> SourceProperties {
         SourceProperties::Text {
             text: self.text.clone(),
-            font_family: "Inter".to_string(),
+            font_family: self.font_family.clone(),
             font_size: self.font_size,
             color: self.color_rgba,
         }
@@ -175,11 +267,12 @@ impl Source for TextSource {
     ) -> Result<(), SourceError> {
         if let SourceProperties::Text {
             text,
+            font_family,
             font_size,
             color,
-            ..
         } = properties
         {
+            self.font_family = font_family.clone();
             self.text = text.clone();
             self.font_size = *font_size;
             self.color_rgba = *color;
@@ -246,125 +339,46 @@ impl Source for TextSource {
     }
 }
 
-/// 8x12 standard bitmap glyph table
-fn get_glyph_bitmap(c: char) -> [u8; 12] {
-    match c {
-        '0' => [
-            0x3C, 0x66, 0xC3, 0xC7, 0xCF, 0xDB, 0xF3, 0xE3, 0xC3, 0x66, 0x3C, 0x00,
-        ],
-        '1' => [
-            0x18, 0x38, 0x78, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00,
-        ],
-        '2' => [
-            0x7C, 0xC6, 0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0xC0, 0xC6, 0xFE, 0x00,
-        ],
-        '3' => [
-            0x7C, 0xC6, 0x06, 0x06, 0x3C, 0x06, 0x06, 0x06, 0x06, 0xC6, 0x7C, 0x00,
-        ],
-        '4' => [
-            0x0C, 0x1C, 0x3C, 0x6C, 0xCC, 0xFE, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00,
-        ],
-        '5' => [
-            0xFE, 0xC0, 0xC0, 0xC0, 0xFC, 0x06, 0x06, 0x06, 0x06, 0xC6, 0x7C, 0x00,
-        ],
-        '6' => [
-            0x38, 0x60, 0xC0, 0xC0, 0xFC, 0xC6, 0xC6, 0xC6, 0xC6, 0x66, 0x3C, 0x00,
-        ],
-        '7' => [
-            0xFE, 0xC6, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x60, 0x60, 0x60, 0x60, 0x00,
-        ],
-        '8' => [
-            0x3C, 0x66, 0xC3, 0xC3, 0x66, 0x3C, 0x66, 0xC3, 0xC3, 0x66, 0x3C, 0x00,
-        ],
-        '9' => [
-            0x3C, 0x66, 0xC3, 0xC3, 0xC3, 0x7E, 0x06, 0x06, 0x06, 0x0C, 0x38, 0x00,
-        ],
-        'A' | 'a' => [
-            0x18, 0x3C, 0x66, 0xC3, 0xC3, 0xFF, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0x00,
-        ],
-        'B' | 'b' => [
-            0xFC, 0x66, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x66, 0xFC, 0x00,
-        ],
-        'C' | 'c' => [
-            0x3C, 0x66, 0xC3, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC3, 0x66, 0x3C, 0x00,
-        ],
-        'D' | 'd' => [
-            0xF8, 0x6C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x6C, 0xF8, 0x00,
-        ],
-        'E' | 'e' => [
-            0xFE, 0x62, 0x62, 0x68, 0x78, 0x68, 0x60, 0x62, 0x62, 0x62, 0xFE, 0x00,
-        ],
-        'F' | 'f' => [
-            0xFE, 0x62, 0x62, 0x68, 0x78, 0x68, 0x60, 0x60, 0x60, 0x60, 0xF0, 0x00,
-        ],
-        'G' | 'g' => [
-            0x3C, 0x66, 0xC3, 0xC0, 0xC0, 0xCF, 0xC3, 0xC3, 0xC3, 0x66, 0x3E, 0x00,
-        ],
-        'H' | 'h' => [
-            0xC3, 0xC3, 0xC3, 0xC3, 0xFF, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0x00,
-        ],
-        'I' | 'i' => [
-            0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00,
-        ],
-        'J' | 'j' => [
-            0x1E, 0x06, 0x06, 0x06, 0x06, 0x06, 0x06, 0xC6, 0xC6, 0x66, 0x3C, 0x00,
-        ],
-        'K' | 'k' => [
-            0xC3, 0xC6, 0xCC, 0xD8, 0xF0, 0xF8, 0xDC, 0xCE, 0xC6, 0xC3, 0xC3, 0x00,
-        ],
-        'L' | 'l' => [
-            0xE0, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x62, 0x66, 0xFE, 0x00,
-        ],
-        'M' | 'm' => [
-            0xC3, 0xE7, 0xFF, 0xDB, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0x00,
-        ],
-        'N' | 'n' => [
-            0xC3, 0xE3, 0xF3, 0xFB, 0xDF, 0xCF, 0xC7, 0xC3, 0xC3, 0xC3, 0xC3, 0x00,
-        ],
-        'O' | 'o' => [
-            0x3C, 0x66, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0x66, 0x3C, 0x00,
-        ],
-        'P' | 'p' => [
-            0xFC, 0x66, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x60, 0x60, 0xF0, 0x00,
-        ],
-        'R' | 'r' => [
-            0xFC, 0x66, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x66, 0x66, 0xE3, 0x00,
-        ],
-        'S' | 's' => [
-            0x3C, 0x66, 0xC3, 0xE0, 0x7C, 0x0E, 0x07, 0x03, 0xC3, 0x66, 0x3C, 0x00,
-        ],
-        'T' | 't' => [
-            0xFF, 0xDB, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00,
-        ],
-        'U' | 'u' => [
-            0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0x66, 0x3C, 0x00,
-        ],
-        'V' | 'v' => [
-            0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x00,
-        ],
-        'W' | 'w' => [
-            0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xDB, 0xDB, 0xFF, 0x66, 0x66, 0x24, 0x00,
-        ],
-        'X' | 'x' => [
-            0xC3, 0xC3, 0x66, 0x3C, 0x18, 0x18, 0x3C, 0x66, 0xC3, 0xC3, 0xC3, 0x00,
-        ],
-        'Y' | 'y' => [
-            0xC3, 0xC3, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00,
-        ],
-        'Z' | 'z' => [
-            0xFF, 0xC3, 0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0xC1, 0xC3, 0xFF, 0x00,
-        ],
-        '-' => [
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x7E, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ],
-        ':' => [
-            0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00,
-        ],
-        '.' => [
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00,
-        ],
-        _ => [
-            0x7E, 0xC3, 0x81, 0xBD, 0xA5, 0xA5, 0xBD, 0x81, 0xC3, 0x7E, 0x00, 0x00,
-        ],
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coverage(src: &TextSource) -> (usize, usize, usize) {
+        let w = src.width as usize;
+        let (mut count, mut min_x, mut max_x) = (0, usize::MAX, 0);
+        for (i, px) in src.raw_buffer.chunks_exact(4).enumerate() {
+            if px[3] > 0 {
+                count += 1;
+                min_x = min_x.min(i % w);
+                max_x = max_x.max(i % w);
+            }
+        }
+        (count, min_x, max_x)
+    }
+
+    #[test]
+    fn renders_antialiased_glyphs() {
+        let mut t = TextSource::new("t", "Zenocast", 48.0, [1.0; 4], 400, 100);
+        t.rasterize_text();
+        let (count, _, _) = coverage(&t);
+        assert!(count > 500, "expected glyph pixels, got {count}");
+        // Anti-aliasing produces partial coverage values.
+        assert!(t.raw_buffer.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
+    }
+
+    #[test]
+    fn shrinks_long_text_to_fit_and_aligns() {
+        let long = "A very long headline that would never fit in this box";
+        let mut t = TextSource::new("t", long, 120.0, [1.0; 4], 300, 80);
+        t.rasterize_text();
+        let (_, min_x, max_x) = coverage(&t);
+        assert!(min_x > 0 && max_x < 299, "text must stay inside the box");
+
+        let mut left = TextSource::new("t", "Hi", 40.0, [1.0; 4], 400, 80)
+            .with_align(TextAlign::Left);
+        left.rasterize_text();
+        let (_, lx, _) = coverage(&left);
+        assert!(lx < 40, "left-aligned text starts near the left edge ({lx})");
     }
 }

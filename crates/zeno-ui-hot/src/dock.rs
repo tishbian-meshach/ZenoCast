@@ -390,8 +390,11 @@ impl<'a> StudioTabViewer<'a> {
                     .vertical()
                     .show_value(false);
                 let resp = ui.add_sized(vec2(40.0, 100.0), slider);
-                if resp.drag_stopped() && *self.t_bar_progress >= 0.95 {
-                    *self.trigger_cut = true;
+                if resp.drag_stopped() {
+                    if *self.t_bar_progress >= 0.95 {
+                        *self.trigger_cut = true;
+                    }
+                    // Releasing early cancels the manual transition.
                     *self.t_bar_progress = 0.0;
                 }
             });

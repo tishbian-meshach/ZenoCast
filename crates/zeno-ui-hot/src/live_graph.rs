@@ -106,7 +106,10 @@ fn build_backend_inner(def: &SourceDefinition) -> Box<dyn Source> {
             Box::new(cam.with_id(id))
         }
         SourceKind::Text => Box::new(
-            TextSource::new(&def.name, &st.text, st.font_size, st.color, w, h).with_id(id),
+            TextSource::new(&def.name, &st.text, st.font_size, st.color, w, h)
+                .with_font(&st.font_family)
+                .with_align(zeno_media::TextAlign::parse(&st.text_align))
+                .with_id(id),
         ),
         SourceKind::Image => Box::new(ImageSource::new(&def.name, &st.file_path).with_id(id)),
         SourceKind::MediaFile => {
