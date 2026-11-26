@@ -50,21 +50,30 @@ impl ZenocastApp {
                     .inner_margin(egui::Margin::symmetric(24, 20))
                     .show(ui, |ui| {
                         let total = ui.available_width();
-                        let right_w = 360.0_f32.min(total * 0.36);
+                        let right_w = 340.0_f32.min(total * 0.34);
+                        let left_w = (total - right_w - 24.0).max(320.0);
                         ui.horizontal_top(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(total - right_w - 20.0);
-                                self.control_room_header(ui);
-                                ui.add_space(18.0);
-                                self.control_room_scenes(ui);
-                                ui.add_space(18.0);
-                                self.control_room_scoreboard(ui);
-                            });
-                            ui.add_space(20.0);
-                            ui.vertical(|ui| {
-                                ui.set_width(right_w);
-                                self.control_room_data(ui);
-                            });
+                            ui.allocate_ui_with_layout(
+                                vec2(left_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(left_w);
+                                    self.control_room_header(ui);
+                                    ui.add_space(18.0);
+                                    self.control_room_scenes(ui);
+                                    ui.add_space(18.0);
+                                    self.control_room_scoreboard(ui);
+                                },
+                            );
+                            ui.add_space(24.0);
+                            ui.allocate_ui_with_layout(
+                                vec2(right_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(right_w);
+                                    self.control_room_data(ui);
+                                },
+                            );
                         });
                     });
             });
@@ -253,70 +262,76 @@ impl ZenocastApp {
             });
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - 10.0) / 2.0;
+        let card_w = ((ui.available_width() - 12.0) / 2.0).max(200.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
             for (name_key, score_key, fallback) in [
                 (TEAM1_NAME, TEAM1_SCORE, "Home"),
                 (TEAM2_NAME, TEAM2_SCORE, "Away"),
             ] {
+                let inner = card_w - 22.0;
                 theme::card().show(ui, |ui| {
-                    ui.set_width(w - 22.0);
-                    let mut name = self
-                        .data_store
-                        .get(name_key)
-                        .map(|v| v.to_display_string())
-                        .unwrap_or_else(|| fallback.to_string());
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut name)
-                                .font(strong(15.0))
-                                .desired_width(f32::INFINITY),
-                        )
-                        .changed()
-                    {
-                        self.data_store.set(name_key, name);
-                    }
-                    ui.add_space(8.0);
-                    let score = self
-                        .data_store
-                        .get(score_key)
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(score.to_string())
-                                .font(strong(44.0))
-                                .color(TEXT),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if crate::button::Button::new("+1")
-                                .primary()
-                                .width(56.0)
-                                .height(44.0)
-                                .show(ui)
-                                .clicked()
-                            {
-                                self.data_store.set(score_key, score + 1);
-                            }
+                    ui.vertical(|ui| {
+                        ui.set_width(inner);
+                        let mut name = self
+                            .data_store
+                            .get(name_key)
+                            .map(|v| v.to_display_string())
+                            .unwrap_or_else(|| fallback.to_string());
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut name)
+                                    .font(strong(15.0))
+                                    .desired_width(inner),
+                            )
+                            .changed()
+                        {
+                            self.data_store.set(name_key, name);
+                        }
+                        ui.add_space(10.0);
+                        let score = self
+                            .data_store
+                            .get(score_key)
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        ui.horizontal(|ui| {
                             if crate::button::Button::new("−1")
                                 .secondary()
-                                .width(44.0)
-                                .height(44.0)
+                                .width(48.0)
+                                .height(48.0)
                                 .enabled(score > 0)
                                 .show(ui)
                                 .clicked()
                             {
                                 self.data_store.set(score_key, (score - 1).max(0));
                             }
+                            ui.add_sized(
+                                vec2((inner - 2.0 * 48.0 - 24.0).max(40.0), 48.0),
+                                egui::Label::new(
+                                    RichText::new(score.to_string())
+                                        .font(strong(40.0))
+                                        .color(TEXT),
+                                ),
+                            );
+                            if crate::button::Button::new("+1")
+                                .primary()
+                                .width(48.0)
+                                .height(48.0)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.data_store.set(score_key, score + 1);
+                            }
                         });
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!("{{{score_key}}}"))
+                                .monospace()
+                                .size(11.0)
+                                .color(TEXT_FAINT),
+                        )
+                        .on_hover_text("Use this placeholder in a Text source to show the score");
                     });
-                    ui.label(
-                        RichText::new(format!("{{{score_key}}}"))
-                            .monospace()
-                            .size(11.0)
-                            .color(TEXT_FAINT),
-                    )
-                    .on_hover_text("Use this placeholder in a Text source to show the score");
                 });
             }
         });
@@ -339,7 +354,7 @@ impl ZenocastApp {
             ui.add(
                 egui::TextEdit::singleline(&mut self.data_panel_state.filter)
                     .hint_text("Filter keys…")
-                    .desired_width(f32::INFINITY),
+                    .desired_width(ui.available_width()),
             );
             ui.add_space(6.0);
 
@@ -359,46 +374,43 @@ impl ZenocastApp {
                 .collect();
             entries.sort();
 
-            egui::ScrollArea::vertical()
-                .max_height(420.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if entries.is_empty() {
-                        ui.add_space(12.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("No live data yet").color(TEXT_FAINT));
-                        });
-                        ui.add_space(12.0);
-                    }
-                    for (key, value) in entries {
-                        ui.horizontal(|ui| {
-                            ui.add_sized(
-                                vec2(150.0, 22.0),
-                                egui::Label::new(
-                                    RichText::new(&key).monospace().size(11.0).color(TEXT_MUTED),
-                                )
-                                .truncate(),
+            {
+                if entries.is_empty() {
+                    ui.add_space(12.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("No live data yet").color(TEXT_FAINT));
+                    });
+                    ui.add_space(12.0);
+                }
+                for (key, value) in entries {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            vec2(150.0, 22.0),
+                            egui::Label::new(
+                                RichText::new(&key).monospace().size(11.0).color(TEXT_MUTED),
                             )
-                            .on_hover_text(format!("{{{key}}}"));
-                            let edit = self
-                                .data_panel_state
-                                .edits
-                                .entry(key.clone())
-                                .or_insert_with(|| value.clone());
-                            let resp = ui
-                                .add(egui::TextEdit::singleline(edit).desired_width(f32::INFINITY));
-                            if resp.lost_focus() {
-                                let new = edit.clone();
-                                self.data_panel_state.edits.remove(&key);
-                                if new != value {
-                                    self.data_store.set(key.clone(), parse_value(new));
-                                }
-                            } else if !resp.has_focus() {
-                                *edit = value.clone();
+                            .truncate(),
+                        )
+                        .on_hover_text(format!("{{{key}}}"));
+                        let edit = self
+                            .data_panel_state
+                            .edits
+                            .entry(key.clone())
+                            .or_insert_with(|| value.clone());
+                        let resp =
+                            ui.add(egui::TextEdit::singleline(edit).desired_width(f32::INFINITY));
+                        if resp.lost_focus() {
+                            let new = edit.clone();
+                            self.data_panel_state.edits.remove(&key);
+                            if new != value {
+                                self.data_store.set(key.clone(), parse_value(new));
                             }
-                        });
-                    }
-                });
+                        } else if !resp.has_focus() {
+                            *edit = value.clone();
+                        }
+                    });
+                }
+            }
 
             ui.add_space(8.0);
             ui.separator();
@@ -407,12 +419,12 @@ impl ZenocastApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.data_panel_state.new_key)
                         .hint_text("new.key")
-                        .desired_width(130.0),
+                        .desired_width(((ui.available_width() - 70.0) * 0.5).max(60.0)),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.data_panel_state.new_value)
                         .hint_text("value")
-                        .desired_width(110.0),
+                        .desired_width((ui.available_width() - 60.0).max(50.0)),
                 );
                 let key = self.data_panel_state.new_key.trim().to_string();
                 if ui

@@ -19,6 +19,7 @@ zeno-audio = { workspace = true }
 zeno-output = { workspace = true }
 zeno-license = { workspace = true }
 zeno-media = { workspace = true }
+zeno-platform = { path = "../zeno-platform" }
 zeno-format = { workspace = true }
 zeno-import = { workspace = true }
 zeno-script = { workspace = true }

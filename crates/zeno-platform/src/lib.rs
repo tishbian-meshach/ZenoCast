@@ -9,6 +9,7 @@
 //! of the studio (editor, compositor, data layer, control API) builds and runs everywhere.
 
 pub mod credentials;
+pub mod process;
 pub mod types;
 
 #[cfg(windows)]
@@ -26,6 +27,7 @@ pub use backend::{
     enumerate_windows, MfCameraSession, WgcCaptureSession,
 };
 pub use credentials::PlatformCredentialManager;
+pub use process::{find_ffmpeg, find_ffprobe, hidden_command, probe_media, MediaInfo};
 pub use types::{
     nv12_to_bgra, yuy2_to_bgra, CameraDeviceInfo, CameraFormat, CapturedFrame, DisplayInfo,
     WindowInfo,

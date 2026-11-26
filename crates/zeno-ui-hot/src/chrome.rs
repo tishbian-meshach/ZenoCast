@@ -56,12 +56,16 @@ pub struct ChromeState {
 fn project_fingerprint(project: &crate::project::Project) -> String {
     let mut p = project.clone();
     p.last_modified = 0;
+    // Switching scenes on air is operation, not editing.
+    p.active_scene_id = None;
+    p.preview_scene_id = None;
     serde_json::to_string(&p).unwrap_or_default()
 }
 
 impl ZenocastApp {
     /// Records the current project as "saved" (no unsaved changes).
     pub fn mark_project_saved(&mut self) {
+        self.capture_live_data();
         self.chrome.saved_snapshot = Some(project_fingerprint(&self.project));
         self.chrome.dirty_cache = None;
     }
@@ -73,6 +77,7 @@ impl ZenocastApp {
                 return dirty;
             }
         }
+        self.capture_live_data();
         let dirty = match &self.chrome.saved_snapshot {
             Some(s) => *s != project_fingerprint(&self.project),
             None => false,
@@ -148,7 +153,7 @@ impl ZenocastApp {
     }
 
     fn new_project_now(&mut self) {
-        self.reset_to_new_project();
+        self.reset_to_project(crate::project::Project::starter());
         self.mark_project_saved();
         self.toasts.info("New project");
     }

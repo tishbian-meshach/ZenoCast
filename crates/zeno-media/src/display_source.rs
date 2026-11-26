@@ -17,6 +17,7 @@ pub struct DisplayCaptureSource {
     capture_cursor: bool,
     target_fps: f32,
     last_capture_time: f64,
+    slate_shown: bool,
     active: bool,
     texture_buffer: DoubleBufferedTexture,
     raw_buffer: Vec<u8>,
@@ -41,6 +42,7 @@ impl DisplayCaptureSource {
             capture_cursor: true,
             target_fps: 60.0,
             last_capture_time: -1.0,
+            slate_shown: false,
             active: false,
             texture_buffer: DoubleBufferedTexture::with_format(wgpu::TextureFormat::Bgra8UnormSrgb),
             raw_buffer: Vec::new(),
@@ -323,7 +325,19 @@ impl Source for DisplayCaptureSource {
                 &self.raw_buffer,
                 current_time,
             );
-            self.last_capture_time = current_time;
+            self.slate_shown = false;
+        } else if !self.slate_shown {
+            let detail = if zeno_platform::NATIVE_CAPTURE {
+                "The display is disconnected or capture was denied"
+            } else {
+                "Screen capture is available on Windows"
+            };
+            let (w, h) = (width.max(640), height.max(360));
+            let slate = crate::slate::render_slate(w, h, "No display signal", detail, true);
+            self.texture_buffer
+                .upload(device, queue, w, h, &slate, current_time);
+            self.slate_shown = true;
         }
+        self.last_capture_time = current_time;
     }
 }

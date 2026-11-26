@@ -71,6 +71,12 @@ impl TextSource {
         self
     }
 
+    /// Rasterises the current text and returns the straight-alpha RGBA pixels.
+    pub fn rasterize_to_vec(&mut self) -> Vec<u8> {
+        self.rasterize_text();
+        std::mem::take(&mut self.raw_buffer)
+    }
+
     /// Update text content.
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.text = text.into();

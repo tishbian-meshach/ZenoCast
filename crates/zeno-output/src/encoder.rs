@@ -291,21 +291,10 @@ impl Default for AudioEncoderSettings {
     }
 }
 
-#[cfg(windows)]
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Creates a `std::process::Command` configured with `CREATE_NO_WINDOW` on Windows
-/// to prevent console popups during background tool probes or encoding subprocesses.
+/// Creates a `Command` that never opens a console window on Windows.
 #[inline]
 pub fn create_hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
+    zeno_platform::hidden_command(program)
 }
 
 static PROBED_ENCODERS: std::sync::OnceLock<Vec<EncoderKind>> = std::sync::OnceLock::new();
@@ -314,22 +303,9 @@ static PROBED_ENCODERS: std::sync::OnceLock<Vec<EncoderKind>> = std::sync::OnceL
 pub struct EncoderProbe;
 
 impl EncoderProbe {
-    /// Locates the `ffmpeg` executable path on system PATH or fallback directory.
+    /// Locates a working `ffmpeg` (see [`zeno_platform::find_ffmpeg`]).
     pub fn find_ffmpeg() -> Option<String> {
-        // First check standard PATH
-        if let Ok(output) = create_hidden_command("ffmpeg").arg("-version").output() {
-            if output.status.success() {
-                return Some("ffmpeg".to_string());
-            }
-        }
-
-        // Check C:\ffmpeg\bin\ffmpeg.exe
-        let standard_win_path = r"C:\ffmpeg\bin\ffmpeg.exe";
-        if std::path::Path::new(standard_win_path).exists() {
-            return Some(standard_win_path.to_string());
-        }
-
-        None
+        zeno_platform::find_ffmpeg()
     }
 
     /// Tests if a specific encoder works on the host machine by running a 1-frame probe.

@@ -25,6 +25,7 @@ ndi = []
 spout = []
 
 [dev-dependencies]
+tempfile = { workspace = true }
 zeno-engine = { path = "../zeno-engine" }
 pollster = { workspace = true }
 

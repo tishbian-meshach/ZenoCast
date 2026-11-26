@@ -191,8 +191,164 @@ pub struct Project {
     pub preview_scene_id: Option<String>,
     pub settings: StudioSettings,
     pub last_modified: u64,
+    /// Live data values (scoreboard, titles…) saved with the show.
+    #[serde(default)]
+    pub live_data: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(skip, default)]
     pub preview_working_sources: Option<(String, Vec<SourceDefinition>)>,
+}
+
+/// Builds a source definition for the starter project.
+#[allow(clippy::too_many_arguments)]
+fn starter_source(
+    id: &str,
+    name: &str,
+    kind: SourceKind,
+    target: &str,
+    (x, y, w, h): (f32, f32, f32, f32),
+    settings: SourceSettings,
+) -> SourceDefinition {
+    SourceDefinition {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        target: target.into(),
+        x,
+        y,
+        width: w,
+        height: h,
+        settings,
+        ..Default::default()
+    }
+}
+
+impl Project {
+    /// A ready-to-use show for new users: Starting Soon, Live (screen + camera + data-bound
+    /// scoreboard + audio) and Be Right Back, all at 1920×1080.
+    pub fn starter() -> Self {
+        let bg = [0.035, 0.04, 0.07, 1.0];
+        let accent = [0.43, 0.45, 0.96, 1.0];
+        let white = [0.96, 0.97, 0.98, 1.0];
+        let muted = [0.62, 0.65, 0.72, 1.0];
+        let text = |t: &str, size: f32, color: [f32; 4], font: &str| SourceSettings {
+            text: t.into(),
+            font_size: size,
+            color,
+            font_family: font.into(),
+            ..Default::default()
+        };
+        let color = |c: [f32; 4]| SourceSettings {
+            color: c,
+            ..Default::default()
+        };
+
+        let starting = SceneDefinition {
+            id: "scene_starting".into(),
+            name: "Starting Soon".into(),
+            sources: vec![
+                starter_source(
+                    "starting_bg",
+                    "Background",
+                    SourceKind::Color,
+                    "",
+                    (0.0, 0.0, 1920.0, 1080.0),
+                    color(bg),
+                ),
+                starter_source(
+                    "starting_bar",
+                    "Accent Bar",
+                    SourceKind::Color,
+                    "",
+                    (900.0, 590.0, 120.0, 6.0),
+                    color(accent),
+                ),
+                starter_source(
+                    "starting_title",
+                    "Title",
+                    SourceKind::Text,
+                    "",
+                    (160.0, 380.0, 1600.0, 200.0),
+                    text("STARTING SOON", 150.0, white, "Inter Display Black"),
+                ),
+                starter_source(
+                    "starting_subtitle",
+                    "Subtitle",
+                    SourceKind::Text,
+                    "",
+                    (260.0, 620.0, 1400.0, 80.0),
+                    text("{match.title}", 40.0, muted, "Inter Medium"),
+                ),
+            ],
+        };
+
+        let live = SceneDefinition {
+            id: "scene_live".into(),
+            name: "Live".into(),
+            sources: vec![
+                starter_source("live_display", "Screen", SourceKind::DisplayCapture, "Display 1", (0.0, 0.0, 1920.0, 1080.0), SourceSettings::default()),
+                starter_source("live_cam", "Camera", SourceKind::CameraFeed, "", (1400.0, 760.0, 480.0, 270.0), SourceSettings::default()),
+                starter_source("score_bg", "Scoreboard Plate", SourceKind::Color, "", (560.0, 28.0, 800.0, 72.0), color([0.02, 0.02, 0.04, 0.82])),
+                starter_source(
+                    "score_text",
+                    "Scoreboard",
+                    SourceKind::Text,
+                    "",
+                    (560.0, 28.0, 800.0, 72.0),
+                    text(
+                        "{match.team1.name}   {match.team1.score} : {match.team2.score}   {match.team2.name}",
+                        40.0,
+                        white,
+                        "Inter SemiBold",
+                    ),
+                ),
+                starter_source("live_mic", "Microphone", SourceKind::AudioInput, "", (0.0, 0.0, 0.0, 0.0), SourceSettings::default()),
+                starter_source("live_desktop", "Desktop Audio", SourceKind::AudioOutput, "", (0.0, 0.0, 0.0, 0.0), SourceSettings::default()),
+            ],
+        };
+
+        let brb = SceneDefinition {
+            id: "scene_brb".into(),
+            name: "Be Right Back".into(),
+            sources: vec![
+                starter_source("brb_bg", "Background", SourceKind::Color, "", (0.0, 0.0, 1920.0, 1080.0), color(bg)),
+                starter_source(
+                    "brb_title",
+                    "Title",
+                    SourceKind::Text,
+                    "",
+                    (160.0, 400.0, 1600.0, 200.0),
+                    text("BE RIGHT BACK", 150.0, white, "Inter Display Black"),
+                ),
+                starter_source(
+                    "brb_score",
+                    "Score",
+                    SourceKind::Text,
+                    "",
+                    (360.0, 620.0, 1200.0, 80.0),
+                    text("{match.team1.name}  {match.team1.score} : {match.team2.score}  {match.team2.name}", 40.0, muted, "Inter Medium"),
+                ),
+            ],
+        };
+
+        let mut live_data = std::collections::BTreeMap::new();
+        live_data.insert(
+            "match.title".into(),
+            serde_json::json!("Grand Final · Best of 3"),
+        );
+        live_data.insert("match.team1.name".into(), serde_json::json!("Home"));
+        live_data.insert("match.team2.name".into(), serde_json::json!("Away"));
+        live_data.insert("match.team1.score".into(), serde_json::json!(0));
+        live_data.insert("match.team2.score".into(), serde_json::json!(0));
+
+        Self {
+            name: "My Show".into(),
+            scenes: vec![starting, live, brb],
+            active_scene_id: Some("scene_starting".into()),
+            preview_scene_id: Some("scene_starting".into()),
+            live_data,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Project {
@@ -268,6 +424,7 @@ impl Default for Project {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
+            live_data: Default::default(),
             preview_working_sources: None,
         }
     }

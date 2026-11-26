@@ -75,37 +75,24 @@ impl ImageSource {
             }
         }
 
-        // Image file missing or unreadable: generate clear offline graphic placeholder
+        // Missing or unreadable: show why, in the monitors, instead of a blank or fake image.
         self.healthy = false;
         self.width = 1280;
         self.height = 720;
-        let buf_size = (self.width * self.height * 4) as usize;
-        self.raw_buffer.resize(buf_size, 0);
-
-        for y in 0..self.height {
-            let row_offset = (y * self.width * 4) as usize;
-            let is_edge = y < 8 || y >= self.height - 8;
-            for x in 0..self.width {
-                let px = row_offset + (x * 4) as usize;
-                if is_edge || x < 8 || x >= self.width - 8 {
-                    self.raw_buffer[px] = 39; // Neutral frame border #272B30
-                    self.raw_buffer[px + 1] = 43;
-                    self.raw_buffer[px + 2] = 48;
-                    self.raw_buffer[px + 3] = 255;
-                } else if (x == y || x + y == self.width) && (400..=880).contains(&x) {
-                    // Placeholder diagonal crossbars
-                    self.raw_buffer[px] = 76; // Accent indicator #4C8DFF
-                    self.raw_buffer[px + 1] = 141;
-                    self.raw_buffer[px + 2] = 255;
-                    self.raw_buffer[px + 3] = 255;
-                } else {
-                    self.raw_buffer[px] = 21; // Dark neutral background #15171A
-                    self.raw_buffer[px + 1] = 23;
-                    self.raw_buffer[px + 2] = 26;
-                    self.raw_buffer[px + 3] = 255;
-                }
-            }
-        }
+        let (title, detail) = if self.file_path.trim().is_empty() {
+            ("No image selected", "Choose a file in the source properties".to_string())
+        } else if !path.exists() {
+            (
+                "Image not found",
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| self.file_path.clone()),
+            )
+        } else {
+            ("Unsupported image", "Use PNG, JPEG, GIF or WebP".to_string())
+        };
+        self.raw_buffer =
+            crate::slate::render_slate(self.width, self.height, title, &detail, false);
     }
 }
 

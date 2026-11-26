@@ -159,9 +159,93 @@ pub fn scene_item_for(def: &SourceDefinition, canvas_w: f32, canvas_h: f32) -> S
     item
 }
 
+/// Replaces `{data.path}` placeholders with live values. Unknown keys are left as-is so the
+/// operator can see what is missing; `{{` and `}}` produce literal braces.
+pub fn resolve_template(template: &str, store: &zeno_data::DataStore) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(stripped) = after.strip_prefix('{') {
+            out.push('{');
+            rest = stripped;
+            continue;
+        }
+        match after.find('}') {
+            Some(end) => {
+                let key = after[..end].trim();
+                match store.get(key) {
+                    Some(v) if !key.is_empty() => out.push_str(&v.to_display_string()),
+                    _ => {
+                        out.push('{');
+                        out.push_str(&after[..end]);
+                        out.push('}');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(&rest.replace("}}", "}"));
+    out
+}
+
 impl ZenocastApp {
-    /// Recreates every source backend and compositor scene from `self.project`.
+    /// Pushes resolved `{placeholder}` text into data-bound Text sources when values change.
+    pub fn tick_text_bindings(&mut self) {
+        let (Some(device), Some(queue)) = (self.wgpu_device.clone(), self.wgpu_queue.clone())
+        else {
+            return;
+        };
+        let bound: Vec<(String, SourceDefinition)> = self
+            .project
+            .scenes
+            .iter()
+            .flat_map(|s| &s.sources)
+            .filter(|d| d.kind == SourceKind::Text && d.settings.text.contains('{'))
+            .map(|d| (d.underlying_source_id().to_string(), d.clone()))
+            .collect();
+        for (id, def) in bound {
+            let text = resolve_template(&def.settings.text, &self.data_store);
+            if self.text_binding_cache.get(&id) == Some(&text) {
+                continue;
+            }
+            let props = zeno_media::SourceProperties::Text {
+                text: text.clone(),
+                font_family: def.settings.font_family.clone(),
+                font_size: def.settings.font_size,
+                color: def.settings.color,
+            };
+            if let Some(src) = self
+                .source_registry
+                .write()
+                .get_mut(string_to_source_id(&id))
+            {
+                let _ = src.update_properties(&props, &device, &queue);
+            }
+            self.text_binding_cache.insert(id, text);
+        }
+    }
+
+    /// Copies the live data store into the project (so it is saved with the show).
+    pub fn capture_live_data(&mut self) {
+        self.project.live_data = self.data_store.to_snapshot().values.into_iter().collect();
+    }
+
+    /// Recreates every source backend and compositor scene from `self.project`, and loads
+    /// the project's saved live data into the data store.
     pub fn rebuild_live_graph(&mut self) {
+        self.text_binding_cache.clear();
+        self.data_store.clear();
+        for (key, value) in &self.project.live_data {
+            self.data_store
+                .set(key.clone(), zeno_data::DataValue::from_json(value));
+        }
         let mut registry = self.source_registry.write();
         registry.clear();
 
@@ -227,6 +311,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(effective_settings(&def).color, [0.1, 0.2, 0.3, 1.0]);
+    }
+
+    #[test]
+    fn templates_resolve_live_data() {
+        let store = zeno_data::DataStore::new();
+        store.set("match.team1.score", 3_i64);
+        store.set("match.team1.name", "Fnatic");
+        assert_eq!(
+            resolve_template("{match.team1.name} {match.team1.score}", &store),
+            "Fnatic 3"
+        );
+        assert_eq!(resolve_template("{missing.key}!", &store), "{missing.key}!");
+        assert_eq!(resolve_template("{{literal}}", &store), "{literal}");
+        assert_eq!(resolve_template("open {brace", &store), "open {brace");
     }
 
     #[test]

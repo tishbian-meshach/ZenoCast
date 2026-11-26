@@ -39,6 +39,8 @@ pub enum SourceDialogAction {
         file_path: String,
         text_content: String,
         font_size: f32,
+        font_family: String,
+        text_align: String,
         url: String,
         looping: bool,
         volume: f32,
@@ -55,6 +57,8 @@ pub enum SourceDialogAction {
         file_path: String,
         text_content: String,
         font_size: f32,
+        font_family: String,
+        text_align: String,
         url: String,
         looping: bool,
         volume: f32,
@@ -63,20 +67,6 @@ pub enum SourceDialogAction {
     OpenFilters {
         id: String,
     },
-}
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn create_hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut cmd = std::process::Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
 }
 
 /// Generates or extracts a thumbnail (RGBA8) for an image or video file.
@@ -100,7 +90,9 @@ pub fn load_media_thumbnail(file_path: &str) -> Option<(u32, u32, Vec<u8>)> {
             }
         }
         "mp4" | "mov" | "mkv" | "webm" => {
-            let mut cmd = create_hidden_command("ffmpeg");
+            let mut cmd = zeno_platform::hidden_command(
+                zeno_platform::find_ffmpeg().unwrap_or_else(|| "ffmpeg".into()),
+            );
             if let Ok(out) = cmd
                 .args([
                     "-nostdin",
@@ -172,6 +164,8 @@ pub struct SourceDialogState {
     pub is_playing: bool,
     pub text_content: String,
     pub font_size: f32,
+    pub font_family: String,
+    pub text_align: String,
     pub url: String,
     pub width: u32,
     pub height: u32,
@@ -258,7 +252,9 @@ impl Default for SourceDialogState {
             slideshow_interval_sec: 5.0,
             is_playing: true,
             text_content: "Zenocast Live".into(),
-            font_size: 48.0,
+            font_size: 72.0,
+            font_family: zeno_media::DEFAULT_FONT.to_string(),
+            text_align: "center".to_string(),
             url: "https://zenocast.live".into(),
             width: 1920,
             height: 1080,
@@ -401,6 +397,8 @@ impl SourceDialogState {
         self.url = settings.url.clone();
         self.looping = settings.looping;
         self.capture_cursor = settings.capture_cursor;
+        self.font_family = settings.font_family.clone();
+        self.text_align = settings.text_align.clone();
         if !settings.file_path.is_empty() {
             self.file_path = settings.file_path.clone();
             self.media_files = vec![settings.file_path];
@@ -435,115 +433,172 @@ impl SourceDialogState {
         match self.mode.clone() {
             SourceDialogMode::Closed => {}
             SourceDialogMode::TypePicker => {
-                let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-                if escape_pressed {
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.close();
                 }
-
-                Window::new("Add Source - Select Type")
+                crate::chrome::modal_backdrop(ctx);
+                let groups: [(&str, &[(&str, SourceKind, &str)]); 3] = [
+                    (
+                        "Video",
+                        &[
+                            (
+                                "Display",
+                                SourceKind::DisplayCapture,
+                                "Capture a whole monitor",
+                            ),
+                            (
+                                "Window",
+                                SourceKind::WindowCapture,
+                                "Capture one app or game",
+                            ),
+                            ("Camera", SourceKind::CameraFeed, "Webcam or capture card"),
+                            ("Media", SourceKind::MediaFile, "Video, image or GIF file"),
+                        ],
+                    ),
+                    (
+                        "Graphics",
+                        &[
+                            (
+                                "Text",
+                                SourceKind::Text,
+                                "Titles and live data {placeholders}",
+                            ),
+                            ("Color", SourceKind::Color, "Solid background or bar"),
+                        ],
+                    ),
+                    (
+                        "Audio",
+                        &[
+                            ("Microphone", SourceKind::AudioInput, "Mic or line input"),
+                            ("Desktop Audio", SourceKind::AudioOutput, "What you hear"),
+                        ],
+                    ),
+                ];
+                let mut picked: Option<(String, SourceKind)> = None;
+                let mut cancel = false;
+                Window::new("Add Source")
+                    .id(egui::Id::new("zc_add_source"))
                     .collapsible(false)
                     .resizable(false)
+                    .title_bar(false)
                     .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-                    .fixed_size(vec2(480.0, 420.0))
+                    .fixed_size(vec2(520.0, 0.0))
                     .show(ctx, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(GRID_UNIT, GRID_UNIT);
-                        ui.colored_label(
-                            TEXT_MUTED,
-                            "Choose the kind of visual or audio source to add:",
-                        );
-                        ui.add_space(GRID_UNIT);
-
-                        let types = [
-                            (
-                                "Color Source",
-                                SourceKind::Color,
-                                "Solid flat color fill for background or stage bounds",
-                            ),
-                            (
-                                "Display Capture",
-                                SourceKind::DisplayCapture,
-                                "Primary or secondary physical desktop monitor",
-                            ),
-                            (
-                                "Window Capture",
-                                SourceKind::WindowCapture,
-                                "Specific application or game window",
-                            ),
-                            (
-                                "Camera / Capture Card",
-                                SourceKind::CameraFeed,
-                                "USB UVC webcam, PCIe HDMI or SDI capture feed",
-                            ),
-                            (
-                                "Media Source",
-                                SourceKind::MediaFile,
-                                "Video (MP4, MKV, MOV), image (PNG, JPG), or GIF with auto-detected playback",
-                            ),
-                            (
-                                "Text Source",
-                                SourceKind::Text,
-                                "Formatted text element or reactive data binding",
-                            ),
-                            (
-                                "Audio Input (Microphone)",
-                                SourceKind::AudioInput,
-                                "Hardware microphone or line-in audio input",
-                            ),
-                            (
-                                "Audio Output (Desktop)",
-                                SourceKind::AudioOutput,
-                                "System or application audio loopback capture",
-                            ),
-                            (
-                                "Browser Source",
-                                SourceKind::Browser,
-                                "Web page or HTML5 animated tournament overlay",
-                            ),
-                        ];
-
-                        egui::ScrollArea::vertical()
-                            .max_height(300.0)
-                            .show(ui, |ui| {
-                                for (title, kind, desc) in types {
-                                    ui.group(|ui| {
-                                        ui.horizontal(|ui| {
-                                            if ui.button(format!("+ {}", title)).clicked() {
-                                                self.name = title.to_string();
-                                                self.mode = SourceDialogMode::Properties {
-                                                    kind,
-                                                    edit_source_id: None,
-                                                };
-                                            }
-                                            ui.colored_label(TEXT_MUTED, desc);
-                                        });
-                                    });
-                                }
-                            });
-
-                        ui.add_space(GRID_UNIT);
-                        ui.separator();
                         ui.horizontal(|ui| {
-                            if Button::new("Cancel").ghost().show(ui).clicked() {
-                                self.close();
-                            }
+                            ui.label(
+                                egui::RichText::new("Add Source")
+                                    .font(crate::theme::strong(18.0))
+                                    .color(crate::theme::TEXT),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if crate::icon::IconButton::new(crate::icon::IconKind::X)
+                                        .ghost(true)
+                                        .tooltip("Cancel (Esc)")
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        cancel = true;
+                                    }
+                                },
+                            );
                         });
+                        ui.add_space(8.0);
+                        let tile = vec2(244.0, 56.0);
+                        for (group, items) in groups {
+                            crate::theme::section_label(ui, group);
+                            ui.add_space(2.0);
+                            for row in items.chunks(2) {
+                                ui.horizontal(|ui| {
+                                    for (title, kind, desc) in row {
+                                        let (rect, resp) =
+                                            ui.allocate_exact_size(tile, egui::Sense::click());
+                                        let hovered = resp.hovered();
+                                        ui.painter().rect(
+                                            rect,
+                                            egui::CornerRadius::same(8),
+                                            if hovered {
+                                                crate::theme::SURFACE_3
+                                            } else {
+                                                crate::theme::SURFACE_2
+                                            },
+                                            egui::Stroke::new(
+                                                1.0_f32,
+                                                if hovered {
+                                                    crate::theme::BORDER_STRONG
+                                                } else {
+                                                    crate::theme::BORDER
+                                                },
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let icon_rect = egui::Rect::from_center_size(
+                                            egui::pos2(rect.min.x + 26.0, rect.center().y),
+                                            vec2(20.0, 20.0),
+                                        );
+                                        crate::icon::paint_lucide_icon(
+                                            ui.painter(),
+                                            crate::dock::source_kind_icon(*kind),
+                                            icon_rect,
+                                            egui::Stroke::new(1.5_f32, crate::theme::ACCENT),
+                                        );
+                                        ui.painter().text(
+                                            egui::pos2(rect.min.x + 48.0, rect.center().y - 8.0),
+                                            Align2::LEFT_CENTER,
+                                            *title,
+                                            crate::theme::strong(13.0),
+                                            crate::theme::TEXT,
+                                        );
+                                        ui.painter().text(
+                                            egui::pos2(rect.min.x + 48.0, rect.center().y + 9.0),
+                                            Align2::LEFT_CENTER,
+                                            *desc,
+                                            egui::FontId::proportional(11.5),
+                                            TEXT_MUTED,
+                                        );
+                                        if resp.clicked() {
+                                            picked = Some((title.to_string(), *kind));
+                                        }
+                                    }
+                                });
+                            }
+                            ui.add_space(8.0);
+                        }
                     });
+                if cancel {
+                    self.close();
+                } else if let Some((title, kind)) = picked {
+                    self.name = title;
+                    self.mode = SourceDialogMode::Properties {
+                        kind,
+                        edit_source_id: None,
+                    };
+                }
             }
             SourceDialogMode::Properties {
                 kind,
                 edit_source_id,
             } => {
                 let is_edit = edit_source_id.is_some();
-                let title = if is_edit {
-                    format!("Source Properties: {}", self.name)
-                } else {
-                    match kind {
-                        SourceKind::MediaFile | SourceKind::Image => {
-                            "New Source: Media Source".to_string()
-                        }
-                        _ => format!("New Source: {:?}", kind),
-                    }
+                let kind_name = match kind {
+                    SourceKind::DisplayCapture => "Display",
+                    SourceKind::WindowCapture => "Window",
+                    SourceKind::CameraFeed => "Camera",
+                    SourceKind::MediaFile | SourceKind::Image => "Media",
+                    SourceKind::Color => "Color",
+                    SourceKind::Text => "Text",
+                    SourceKind::AudioInput => "Microphone",
+                    SourceKind::AudioOutput => "Desktop Audio",
+                    SourceKind::ArxOverlay => "Overlay",
+                    SourceKind::Browser => "Web Page",
                 };
+                let title = if is_edit {
+                    format!("{} Properties", kind_name)
+                } else {
+                    format!("New {} Source", kind_name)
+                };
+                crate::chrome::modal_backdrop(ctx);
 
                 let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                 let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -939,12 +994,53 @@ impl SourceDialogState {
                                 }
                             }
                             SourceKind::Text => {
-                                ui.colored_label(TEXT, "Text Content:");
-                                ui.text_edit_multiline(&mut self.text_content);
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.text_content)
+                                        .hint_text("Type a title, or use {match.team1.score} for live data")
+                                        .desired_rows(3)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Tip: {placeholders} are filled from Control Room live data.",
+                                    )
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                                );
+                                ui.add_space(4.0);
                                 ui.horizontal(|ui| {
+                                    ui.colored_label(TEXT_MUTED, "Typeface");
+                                    egui::ComboBox::from_id_salt("zc_font")
+                                        .width(200.0)
+                                        .selected_text(self.font_family.clone())
+                                        .show_ui(ui, |ui| {
+                                            for f in zeno_media::FONT_FAMILIES {
+                                                ui.selectable_value(
+                                                    &mut self.font_family,
+                                                    f.to_string(),
+                                                    *f,
+                                                );
+                                            }
+                                        });
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(TEXT_MUTED, "Align");
+                                    for (label, value) in
+                                        [("Left", "left"), ("Center", "center"), ("Right", "right")]
+                                    {
+                                        if ui
+                                            .selectable_label(self.text_align == value, label)
+                                            .clicked()
+                                        {
+                                            self.text_align = value.to_string();
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(TEXT_MUTED, "Size");
                                     ui.add(
-                                        egui::Slider::new(&mut self.font_size, 12.0..=120.0)
-                                            .text("Font Size"),
+                                        egui::Slider::new(&mut self.font_size, 12.0..=300.0)
+                                            .suffix(" px"),
                                     );
                                 });
                                 let mut color_u8 = [
@@ -954,7 +1050,7 @@ impl SourceDialogState {
                                     (self.color_rgba[3] * 255.0) as u8,
                                 ];
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Text Color:");
+                                    ui.colored_label(TEXT_MUTED, "Colour");
                                     if ui
                                         .color_edit_button_srgba_unmultiplied(&mut color_u8)
                                         .changed()
@@ -966,6 +1062,11 @@ impl SourceDialogState {
                                             color_u8[3] as f32 / 255.0,
                                         ];
                                     }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(TEXT_MUTED, "Box");
+                                    ui.add(egui::DragValue::new(&mut self.width).prefix("W ").range(64..=7680));
+                                    ui.add(egui::DragValue::new(&mut self.height).prefix("H ").range(32..=4320));
                                 });
                             }
                             SourceKind::AudioInput => {
@@ -1243,6 +1344,8 @@ impl SourceDialogState {
                                         file_path: self.file_path.clone(),
                                         text_content: self.text_content.clone(),
                                         font_size: self.font_size,
+                                        font_family: self.font_family.clone(),
+                                        text_align: self.text_align.clone(),
                                         url: self.url.clone(),
                                         looping: self.looping,
                                         volume: self.volume,
@@ -1260,6 +1363,8 @@ impl SourceDialogState {
                                         file_path: self.file_path.clone(),
                                         text_content: self.text_content.clone(),
                                         font_size: self.font_size,
+                                        font_family: self.font_family.clone(),
+                                        text_align: self.text_align.clone(),
                                         url: self.url.clone(),
                                         looping: self.looping,
                                         volume: self.volume,

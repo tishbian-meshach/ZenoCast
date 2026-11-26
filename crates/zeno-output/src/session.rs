@@ -375,44 +375,7 @@ fn spawn_named(name: &str, f: impl FnOnce() + Send + 'static) {
 
 /// Locates FFmpeg once per process: `ZENOCAST_FFMPEG`, then PATH, then common install dirs.
 pub fn find_ffmpeg() -> Option<String> {
-    static FOUND: OnceLock<Option<String>> = OnceLock::new();
-    FOUND
-        .get_or_init(|| {
-            let mut candidates: Vec<String> = Vec::new();
-            if let Ok(explicit) = std::env::var("ZENOCAST_FFMPEG") {
-                candidates.push(explicit);
-            }
-            candidates.push("ffmpeg".into());
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(dir) = exe.parent() {
-                    let bundled = dir.join(if cfg!(windows) {
-                        "ffmpeg.exe"
-                    } else {
-                        "ffmpeg"
-                    });
-                    candidates.push(bundled.to_string_lossy().into_owned());
-                }
-            }
-            #[cfg(windows)]
-            candidates.push(r"C:\ffmpeg\bin\ffmpeg.exe".into());
-            #[cfg(target_os = "macos")]
-            candidates.extend([
-                "/opt/homebrew/bin/ffmpeg".into(),
-                "/usr/local/bin/ffmpeg".into(),
-            ]);
-
-            candidates.into_iter().find(|c| {
-                create_hidden_command(c)
-                    .arg("-version")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-            })
-        })
-        .clone()
+    zeno_platform::find_ffmpeg()
 }
 
 /// Builds the complete FFmpeg command line for a session.

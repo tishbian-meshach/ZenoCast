@@ -1,12 +1,8 @@
-//! Off-screen web browser source delivering GPU textures with transparent alpha.
+//! Browser (web page) source configuration.
 //!
-//! Complies with Section 13 M16 & Section 14 fallbacks:
-//! - Off-screen rendering into GPU textures.
-//! - Custom CSS injection (e.g. `body { background-color: transparent; }`).
-//! - Configurable canvas resolution (width x height) and frame rate (default 60 fps).
-//! - Page reload/refresh capability.
-//! - Transparent alpha compositing for broadcast overlays (e.g. live web scoreboards).
-//! - Real-time zero-copy double-buffered GPU texture presentation.
+//! Stores the URL, size and custom CSS of a web-page source so projects keep this data, but
+//! Zenocast does not embed a web engine yet: the source renders a slate naming the page.
+//! It is hidden from the Add Source picker until real page rendering lands.
 
 use crate::error::SourceError;
 use crate::source::{Source, SourceKind, VideoFrame};
@@ -132,175 +128,22 @@ impl BrowserSource {
         self.frame_count
     }
 
-    /// Renders off-screen web content into the raw pixel buffer.
-    fn render_web_content(&mut self, timestamp: f64) {
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let total_bytes = w * h * 4;
-
-        if self.raw_buffer.len() != total_bytes {
-            self.raw_buffer.resize(total_bytes, 0);
-        }
-
-        // 1. Clear background according to transparency setting
-        if self.transparent {
-            self.raw_buffer.fill(0);
+    /// Renders what the source shows. Zenocast does not embed a web engine yet, so this is
+    /// an explanatory slate naming the page rather than an imitation of it.
+    fn render_web_content(&mut self, _timestamp: f64) {
+        let detail = if self.url.trim().is_empty() {
+            "No URL set".to_string()
         } else {
-            // Check if custom CSS provides an opaque background color
-            let bg_color =
-                parse_css_background_color(&self.custom_css).unwrap_or([255, 255, 255, 255]);
-            for chunk in self.raw_buffer.chunks_exact_mut(4) {
-                chunk.copy_from_slice(&bg_color);
-            }
-        }
-
-        // 2. Render Scoreboard elements into transparent overlay
-        // Custom CSS inspection
-        let hide_clock = self.custom_css.contains(".clock { display: none }")
-            || self.custom_css.contains("display: none; /* clock */");
-
-        let team1_color = [0x4C, 0x8D, 0xFF, 0xFF]; // Broadcast Accent Blue
-        let team2_color = [0xF5, 0xA5, 0x24, 0xFF]; // Broadcast Accent Amber
-        let card_bg = [0x15, 0x17, 0x1A, 0xF0]; // Dark neutral surface with slight transparency
-        let border_color = [0x27, 0x2B, 0x30, 0xFF]; // 1px solid border
-        let text_color: [u8; 4] = [0xE7, 0xE9, 0xEC, 0xFF]; // Crisp white/light text
-
-        // Center scoreboard horizontally near top
-        let bar_width = 800.min(w.saturating_sub(40));
-        let bar_height = 80.min(h.saturating_sub(20));
-        let bar_x = (w.saturating_sub(bar_width)) / 2;
-        let bar_y = 40.min(h.saturating_sub(bar_height));
-
-        if bar_width > 100 && bar_height > 30 {
-            // Fill Main Scoreboard Container
-            draw_rect(
-                &mut self.raw_buffer,
-                w,
-                h,
-                bar_x,
-                bar_y,
-                bar_width,
-                bar_height,
-                card_bg,
-                Some(border_color),
-            );
-
-            // Team 1 Block (Left)
-            let team_w = bar_width * 35 / 100;
-            draw_rect(
-                &mut self.raw_buffer,
-                w,
-                h,
-                bar_x + 8,
-                bar_y + 8,
-                team_w.saturating_sub(16),
-                bar_height.saturating_sub(16),
-                team1_color,
-                None,
-            );
-
-            // Center VS / Match Clock Block
-            let center_x = bar_x + team_w;
-            let center_w = bar_width.saturating_sub(team_w * 2);
-            if !hide_clock && center_w > 40 {
-                let clock_pulse = ((timestamp * 2.0).sin().abs() * 30.0) as u8;
-                let clock_color = [
-                    text_color[0].saturating_sub(clock_pulse),
-                    text_color[1],
-                    text_color[2],
-                    0xFF,
-                ];
-                draw_rect(
-                    &mut self.raw_buffer,
-                    w,
-                    h,
-                    center_x + 4,
-                    bar_y + 12,
-                    center_w.saturating_sub(8),
-                    bar_height.saturating_sub(24),
-                    [0x0E, 0x0F, 0x11, 0xFF],
-                    Some(border_color),
-                );
-                // Draw simulated clock ticker line
-                let tick_x = center_x + (center_w / 2);
-                let tick_y = bar_y + (bar_height / 2);
-                draw_rect(
-                    &mut self.raw_buffer,
-                    w,
-                    h,
-                    tick_x.saturating_sub(15),
-                    tick_y.saturating_sub(2),
-                    30,
-                    4,
-                    clock_color,
-                    None,
-                );
-            }
-
-            // Team 2 Block (Right)
-            let team2_x = bar_x + bar_width - team_w;
-            draw_rect(
-                &mut self.raw_buffer,
-                w,
-                h,
-                team2_x + 8,
-                bar_y + 8,
-                team_w.saturating_sub(16),
-                bar_height.saturating_sub(16),
-                team2_color,
-                None,
-            );
-        }
+            self.url.clone()
+        };
+        self.raw_buffer = crate::slate::render_slate(
+            self.width,
+            self.height,
+            "Web pages are not supported yet",
+            &detail,
+            false,
+        );
     }
-}
-
-/// Helper to draw a filled rectangle with optional 1px border into an RGBA8 buffer.
-#[allow(clippy::too_many_arguments)]
-fn draw_rect(
-    buffer: &mut [u8],
-    stride: usize,
-    max_h: usize,
-    x0: usize,
-    y0: usize,
-    width: usize,
-    height: usize,
-    fill_color: [u8; 4],
-    border_color: Option<[u8; 4]>,
-) {
-    let x1 = (x0 + width).min(stride);
-    let y1 = (y0 + height).min(max_h);
-
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let idx = (y * stride + x) * 4;
-            if idx + 3 < buffer.len() {
-                let is_border =
-                    border_color.is_some() && (x == x0 || x == x1 - 1 || y == y0 || y == y1 - 1);
-
-                if is_border {
-                    buffer[idx..idx + 4].copy_from_slice(&border_color.unwrap());
-                } else {
-                    buffer[idx..idx + 4].copy_from_slice(&fill_color);
-                }
-            }
-        }
-    }
-}
-
-/// Parses a simple CSS background-color string (e.g. `rgba(...)` or `#hex`).
-fn parse_css_background_color(css: &str) -> Option<[u8; 4]> {
-    let lower = css.to_lowercase();
-    if lower.contains("background: transparent") || lower.contains("background-color: transparent")
-    {
-        return Some([0, 0, 0, 0]);
-    }
-    if lower.contains("background-color: black") || lower.contains("background: black") {
-        return Some([0, 0, 0, 255]);
-    }
-    if lower.contains("background-color: white") || lower.contains("background: white") {
-        return Some([255, 255, 255, 255]);
-    }
-    None
 }
 
 impl Source for BrowserSource {
@@ -397,11 +240,8 @@ impl Source for BrowserSource {
             return;
         }
 
-        let frame_interval = 1.0 / (self.target_fps as f64);
-        if self.last_capture_time < 0.0
-            || (current_time - self.last_capture_time) >= (frame_interval - 0.001)
-            || self.needs_refresh
-        {
+        // Static content: only re-render when the page settings change.
+        if self.needs_refresh {
             self.render_web_content(current_time);
             self.texture_buffer.upload(
                 device,

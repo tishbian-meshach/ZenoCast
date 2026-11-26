@@ -129,6 +129,8 @@ pub struct ZenocastApp {
     pub settings_ui: crate::settings_window::SettingsUiState,
     /// egui's wgpu renderer (to re-register monitor textures when the canvas changes)
     pub render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// Last text pushed to each data-bound Text source
+    pub text_binding_cache: HashMap<String, String>,
     /// Audio capture and mixing engine
     pub audio: zeno_audio::AudioEngine,
     /// Capture channels currently open in the audio engine (source id → device)
@@ -226,7 +228,7 @@ impl ZenocastApp {
         let user_prefs = crate::preferences::UserPreferences::load();
         let studio_mode = user_prefs.studio_mode;
 
-        let mut project = Project::default();
+        let mut project = Project::starter();
         let selected_scene_id = if studio_mode {
             project
                 .preview_scene_id
@@ -305,6 +307,7 @@ impl ZenocastApp {
             control_server: None,
             audio: zeno_audio::AudioEngine::new(),
             audio_channels: HashMap::new(),
+            text_binding_cache: HashMap::new(),
             prefs: Default::default(),
             settings_ui: Default::default(),
             render_state: None,
@@ -412,6 +415,7 @@ impl ZenocastApp {
             control_server: None,
             audio: zeno_audio::AudioEngine::new_offline(),
             audio_channels: HashMap::new(),
+            text_binding_cache: HashMap::new(),
             prefs: Default::default(),
             settings_ui: Default::default(),
             render_state: None,
@@ -575,10 +579,18 @@ impl ZenocastApp {
 
     /// Resets project to a fresh default state.
     pub fn reset_to_new_project(&mut self) {
-        self.project = Project::default();
+        self.reset_to_project(Project::default());
+    }
+
+    /// Replaces the current project with `project` and rebuilds the live graph.
+    pub fn reset_to_project(&mut self, project: Project) {
+        self.project = project;
         self.project.settings.output.stream_key = self.prefs.stream_key.clone();
         self.project_path = None;
         self.selected_source_id = None;
+        if !self.studio_mode {
+            self.project.preview_scene_id = self.project.active_scene_id.clone();
+        }
         self.selected_scene_id = self
             .project
             .preview_scene_id
@@ -615,6 +627,7 @@ impl ZenocastApp {
         &mut self,
         path: PathBuf,
     ) -> Result<(), crate::project::ProjectError> {
+        self.capture_live_data();
         self.project.save_to_file(&path)?;
         self.project_path = Some(path.clone());
         self.prefs.last_project = Some(path.clone());
@@ -805,6 +818,8 @@ impl ZenocastApp {
                 file_path,
                 text_content,
                 font_size,
+                font_family,
+                text_align,
                 url,
                 looping,
                 volume,
@@ -840,7 +855,8 @@ impl ZenocastApp {
                         url,
                         looping,
                         capture_cursor,
-                        ..Default::default()
+                        font_family,
+                        text_align,
                     },
                     ..Default::default()
                 };
@@ -892,6 +908,8 @@ impl ZenocastApp {
                 file_path,
                 text_content,
                 font_size,
+                font_family,
+                text_align,
                 url,
                 looping,
                 volume,
@@ -919,24 +937,17 @@ impl ZenocastApp {
                     url,
                     looping,
                     capture_cursor,
-                    ..Default::default()
+                    font_family,
+                    text_align,
                 };
                 let apply = |src: &mut SourceDefinition| {
-                    let (font, align) = (
-                        src.settings.font_family.clone(),
-                        src.settings.text_align.clone(),
-                    );
                     src.name = name.clone();
                     src.target = target.clone();
                     src.width = width as f32;
                     src.height = height as f32;
                     src.volume = volume;
                     src.muted = muted;
-                    src.settings = crate::project::SourceSettings {
-                        font_family: font,
-                        text_align: align,
-                        ..new_settings.clone()
-                    };
+                    src.settings = new_settings.clone();
                 };
 
                 // Update Project / Preview working sources across all referencing instances
@@ -2626,6 +2637,7 @@ impl ZenocastApp {
 
     /// Advances real-time engine processing: captures, GPU compositor rendering, and periodic autosaves.
     pub fn tick_engine(&mut self, ctx: &Context) {
+        self.tick_text_bindings();
         // Render tick for live sources and compositor
         if let (Some(device), Some(queue)) = (&self.wgpu_device, &self.wgpu_queue) {
             let now_sec = std::time::SystemTime::now()

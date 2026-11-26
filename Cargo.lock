@@ -5641,6 +5641,7 @@ dependencies = [
  "parking_lot",
  "pollster",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "wgpu",
@@ -5760,6 +5761,7 @@ dependencies = [
  "zeno-license",
  "zeno-media",
  "zeno-output",
+ "zeno-platform",
  "zeno-script",
 ]
 

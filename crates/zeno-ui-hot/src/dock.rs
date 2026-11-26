@@ -226,6 +226,14 @@ impl<'a> TabViewer for StudioTabViewer<'a> {
         }
     }
 
+    fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
+        match tab {
+            // Monitors size themselves to the panel; lists scroll internally.
+            StudioTab::PreviewProgram | StudioTab::AudioMixer => [false, false],
+            _ => [false, true],
+        }
+    }
+
     fn closeable(&mut self, _tab: &mut Self::Tab) -> bool {
         false
     }

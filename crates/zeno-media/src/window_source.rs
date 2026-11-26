@@ -107,7 +107,7 @@ impl WindowCaptureSource {
         self.hwnd
     }
 
-    /// Automatically select the first visible desktop window, or fallback to simulation.
+    /// Selects the first visible desktop window, or an empty (slate) source when none exists.
     pub fn default_or_fallback() -> Self {
         let windows = zeno_platform::enumerate_windows();
         if let Some(win) = windows.into_iter().find(|w| !w.is_minimized) {
@@ -116,7 +116,7 @@ impl WindowCaptureSource {
             src
         } else {
             let mut src = Self::new(0, "Window Capture");
-            src.window_title = "Broadcast Window Capture (Simulation)".to_string();
+            src.window_title = String::new();
             src
         }
     }
@@ -236,11 +236,7 @@ impl Source for WindowCaptureSource {
             self.wgc_session = None;
         }
 
-        // Pre-render synthetic fallback window once at startup
-        let w = 1280u32;
-        let h = 720u32;
-        self.render_offline_placeholder(w, h);
-        self.offline_rendered = true;
+        self.offline_rendered = false;
         Ok(())
     }
 
@@ -329,22 +325,13 @@ impl Source for WindowCaptureSource {
             self.last_capture_time = current_time;
         } else {
             self.target_found = false;
-            // Clear broadcast placeholder: Window Closed / Target Offline
-            let w = 1280u32;
-            let h = 720u32;
-            let buf_size = (w * h * 4) as usize;
-            if self.raw_buffer.len() < buf_size {
-                self.raw_buffer.resize(buf_size, 0);
-                self.offline_rendered = false;
-            }
-
             if !self.offline_rendered {
+                let (w, h) = (1280u32, 720u32);
                 self.render_offline_placeholder(w, h);
+                self.texture_buffer
+                    .upload(device, queue, w, h, &self.raw_buffer, current_time);
                 self.offline_rendered = true;
             }
-
-            self.texture_buffer
-                .upload(device, queue, w, h, &self.raw_buffer, current_time);
             self.last_capture_time = current_time;
         }
     }
@@ -352,53 +339,15 @@ impl Source for WindowCaptureSource {
 
 impl WindowCaptureSource {
     fn render_offline_placeholder(&mut self, w: u32, h: u32) {
-        let buf_size = (w * h * 4) as usize;
-        if self.raw_buffer.len() < buf_size {
-            self.raw_buffer.resize(buf_size, 0);
-        }
-
-        for y in 0..h {
-            let row_offset = (y * w * 4) as usize;
-            let is_header = y < 36;
-            let is_border = x_is_border(y, h);
-            let in_offline_banner = (320..=400).contains(&y);
-
-            for x in 0..w {
-                let px = row_offset + (x * 4) as usize;
-                if is_header || is_border || x < 4 || x >= w - 4 {
-                    self.raw_buffer[px] = 39; // Neutral surface #272B30
-                    self.raw_buffer[px + 1] = 43;
-                    self.raw_buffer[px + 2] = 48;
-                    self.raw_buffer[px + 3] = 255;
-                } else if in_offline_banner && (440..=840).contains(&x) {
-                    // Offline notice banner with warning highlight (BGRA)
-                    let is_banner_edge = y == 320 || y == 400 || x == 440 || x == 840;
-                    if is_banner_edge {
-                        self.raw_buffer[px] = 48; // Blue
-                        self.raw_buffer[px + 1] = 59; // Green
-                        self.raw_buffer[px + 2] = 255; // Red
-                        self.raw_buffer[px + 3] = 255;
-                    } else {
-                        self.raw_buffer[px] = 48;
-                        self.raw_buffer[px + 1] = 43;
-                        self.raw_buffer[px + 2] = 39;
-                        self.raw_buffer[px + 3] = 255;
-                    }
-                } else {
-                    // Background neutral canvas #15171A
-                    self.raw_buffer[px] = 21;
-                    self.raw_buffer[px + 1] = 23;
-                    self.raw_buffer[px + 2] = 26;
-                    self.raw_buffer[px + 3] = 255;
-                }
-            }
-        }
+        let detail = if !zeno_platform::NATIVE_CAPTURE {
+            "Window capture is available on Windows".to_string()
+        } else if self.window_title.is_empty() {
+            "Pick a window in the source properties".to_string()
+        } else {
+            format!("'{}' is closed or minimised", self.window_title)
+        };
+        self.raw_buffer = crate::slate::render_slate(w, h, "Window not found", &detail, true);
     }
-}
-
-#[inline]
-fn x_is_border(y: u32, h: u32) -> bool {
-    y == 36 || y >= h - 4
 }
 
 #[cfg(test)]

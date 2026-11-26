@@ -1,27 +1,137 @@
-//! Video media file player source with FFmpeg playback, looping, and seeking.
+//! Video file playback via an FFmpeg decoder running on its own thread.
+//!
+//! The decoder streams RGBA frames at the file's native size (capped to 1920 px wide) and at
+//! real-time pace into a shared slot; `update` only uploads a frame when a new one has
+//! arrived, so a slow or stalled decoder can never block the UI or compositor. Missing files
+//! or a missing FFmpeg show an explanatory slate instead of fake content.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use tracing::{info, warn};
+use wgpu::{Device, Queue};
+use zeno_core::SourceId;
 
 use crate::error::SourceError;
 use crate::source::{Source, SourceKind, SourceProperties, VideoFrame};
 use crate::texture_buffer::DoubleBufferedTexture;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use tracing::info;
-use wgpu::{Device, Queue};
-use zeno_core::SourceId;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Widest frame the decoder produces; larger media is scaled down preserving aspect.
+const MAX_DECODE_WIDTH: u32 = 1920;
 
-#[inline]
-fn create_hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+struct Decoder {
+    stop: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+    latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+    seq: Arc<AtomicU64>,
+    finished: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Decoder {
+    fn spawn(ffmpeg: String, path: String, width: u32, height: u32, looping: bool) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let latest = Arc::new(Mutex::new(None));
+        let seq = Arc::new(AtomicU64::new(0));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        let (t_stop, t_child, t_latest, t_seq, t_finished) = (
+            stop.clone(),
+            child.clone(),
+            latest.clone(),
+            seq.clone(),
+            finished.clone(),
+        );
+        let thread = std::thread::Builder::new()
+            .name("zc-video-decoder".into())
+            .spawn(move || {
+                let scale = format!("scale={width}:{height}:flags=bilinear");
+                let spawned = zeno_platform::hidden_command(&ffmpeg)
+                    .args([
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-nostdin",
+                        "-re",
+                        "-stream_loop",
+                        if looping { "-1" } else { "0" },
+                        "-i",
+                        &path,
+                        "-an",
+                        "-vf",
+                        &scale,
+                        "-f",
+                        "rawvideo",
+                        "-pix_fmt",
+                        "rgba",
+                        "pipe:1",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn();
+                let mut proc = match spawned {
+                    Ok(p) => p,
+                    Err(e) => {
+                        warn!("Video decoder failed to start: {}", e);
+                        t_finished.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                };
+                let Some(mut stdout) = proc.stdout.take() else {
+                    t_finished.store(true, Ordering::SeqCst);
+                    return;
+                };
+                *t_child.lock() = Some(proc);
+
+                let frame_len = (width * height * 4) as usize;
+                while !t_stop.load(Ordering::SeqCst) {
+                    let mut buf = vec![0u8; frame_len];
+                    if stdout.read_exact(&mut buf).is_err() {
+                        break;
+                    }
+                    *t_latest.lock() = Some(Arc::new(buf));
+                    t_seq.fetch_add(1, Ordering::Release);
+                }
+                t_finished.store(true, Ordering::SeqCst);
+                if let Some(mut p) = t_child.lock().take() {
+                    let _ = p.kill();
+                    let _ = p.wait();
+                }
+            })
+            .ok();
+
+        Self {
+            stop,
+            child,
+            latest,
+            seq,
+            finished,
+            thread,
+        }
     }
-    cmd
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(mut p) = self.child.lock().take() {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 /// Video file media playback source.
@@ -30,41 +140,36 @@ pub struct VideoSource {
     name: String,
     file_path: String,
     looping: bool,
-    playing: bool,
     duration_seconds: f64,
-    current_time_seconds: f64,
-    target_fps: f32,
-    last_tick_time: f64,
     width: u32,
     height: u32,
     active: bool,
     healthy: bool,
-    ffmpeg_process: Option<Child>,
+    started_at: Option<f64>,
+    last_seq: u64,
+    slate_shown: bool,
+    decoder: Option<Decoder>,
     texture_buffer: DoubleBufferedTexture,
-    raw_buffer: Vec<u8>,
 }
 
 impl VideoSource {
-    /// Creates a new video source with target video file path.
+    /// Creates a video source for `file_path` (decoding starts with [`Source::start`]).
     pub fn new(name: impl Into<String>, file_path: impl Into<String>) -> Self {
-        let path_str = file_path.into();
         Self {
             id: SourceId::new(),
             name: name.into(),
-            file_path: path_str,
+            file_path: file_path.into(),
             looping: true,
-            playing: true,
-            duration_seconds: 60.0,
-            current_time_seconds: 0.0,
-            target_fps: 60.0,
-            last_tick_time: -1.0,
+            duration_seconds: 0.0,
             width: 1280,
             height: 720,
             active: false,
             healthy: false,
-            ffmpeg_process: None,
+            started_at: None,
+            last_seq: 0,
+            slate_shown: false,
+            decoder: None,
             texture_buffer: DoubleBufferedTexture::new(),
-            raw_buffer: Vec::new(),
         }
     }
 
@@ -74,7 +179,7 @@ impl VideoSource {
         self
     }
 
-    /// Sets whether the media player continuously loops playback.
+    /// Sets whether playback loops.
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
     }
@@ -84,141 +189,81 @@ impl VideoSource {
         self.looping
     }
 
-    /// Play or resume playback.
-    pub fn play(&mut self) {
-        self.playing = true;
-    }
-
-    /// Pause playback.
-    pub fn pause(&mut self) {
-        self.playing = false;
-    }
-
-    /// Returns `true` if currently playing.
+    /// Returns `true` while frames are being decoded.
     pub fn is_playing(&self) -> bool {
-        self.playing
+        self.decoder
+            .as_ref()
+            .map(|d| !d.finished.load(Ordering::SeqCst))
+            .unwrap_or(false)
     }
 
-    /// Seeks playback to given timestamp in seconds.
-    pub fn seek(&mut self, time_seconds: f64) {
-        self.current_time_seconds = time_seconds.clamp(0.0, self.duration_seconds);
-    }
-
-    /// Current playback position in seconds.
-    pub fn current_playback_time(&self) -> f64 {
-        self.current_time_seconds
-    }
-
-    /// Total media duration in seconds.
+    /// Media duration in seconds (0 when unknown).
     pub fn duration(&self) -> f64 {
         self.duration_seconds
     }
 
-    /// Attempts to spawn an FFmpeg decoder subprocess if binary is located.
-    fn try_spawn_ffmpeg(&mut self) {
-        let path = Path::new(&self.file_path);
-        if !path.exists() {
-            self.healthy = false;
-            return;
-        }
-
-        self.healthy = true;
-
-        let ffmpeg_candidates = ["ffmpeg", "C:\\ffmpeg\\bin\\ffmpeg.exe", "ffmpeg.exe"];
-
-        for &bin in &ffmpeg_candidates {
-            if let Ok(child) = create_hidden_command(bin)
-                .args([
-                    "-re",
-                    "-stream_loop",
-                    if self.looping { "-1" } else { "0" },
-                    "-i",
-                    &self.file_path,
-                    "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "rgba",
-                    "-s",
-                    &format!("{}x{}", self.width, self.height),
-                    "-r",
-                    &format!("{:.0}", self.target_fps),
-                    "-an",
-                    "pipe:1",
-                ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                info!(
-                    "VideoSource spawned FFmpeg decoder process: {:?}",
-                    child.id()
-                );
-                self.ffmpeg_process = Some(child);
-                return;
-            }
+    /// Restarts playback from the beginning.
+    pub fn restart(&mut self) {
+        if self.active {
+            self.open();
         }
     }
 
-    /// Generates/advances video frame buffer.
-    fn render_frame(&mut self, _current_time: f64) {
-        let buf_size = (self.width * self.height * 4) as usize;
-        if self.raw_buffer.len() < buf_size {
-            self.raw_buffer.resize(buf_size, 0);
+    fn open(&mut self) {
+        if let Some(mut d) = self.decoder.take() {
+            d.shutdown();
         }
-
-        // Try reading raw RGBA frame from FFmpeg stdout if running
-        let mut read_from_pipe = false;
-        if let Some(ref mut proc) = self.ffmpeg_process {
-            if let Some(ref mut stdout) = proc.stdout {
-                use std::io::Read;
-                if stdout.read_exact(&mut self.raw_buffer).is_ok() {
-                    read_from_pipe = true;
-                }
-            }
+        self.slate_shown = false;
+        self.last_seq = 0;
+        self.healthy = false;
+        if self.file_path.trim().is_empty() || !Path::new(&self.file_path).exists() {
+            return;
         }
-
-        if !read_from_pipe {
-            // High-performance broadcast media simulation/fallback frame
-            let progress = if self.duration_seconds > 0.0 {
-                (self.current_time_seconds / self.duration_seconds) as f32
-            } else {
-                0.0
-            };
-
-            let playhead_x = (progress * self.width as f32) as u32;
-
-            for y in 0..self.height {
-                let row_offset = (y * self.width * 4) as usize;
-                let is_progress_bar = y >= self.height.saturating_sub(16);
-
-                for x in 0..self.width {
-                    let px = row_offset + (x * 4) as usize;
-                    if is_progress_bar {
-                        if x <= playhead_x {
-                            self.raw_buffer[px] = 76; // Accent Blue #4C8DFF
-                            self.raw_buffer[px + 1] = 141;
-                            self.raw_buffer[px + 2] = 255;
-                            self.raw_buffer[px + 3] = 255;
-                        } else {
-                            self.raw_buffer[px] = 39; // Neutral #272B30
-                            self.raw_buffer[px + 1] = 43;
-                            self.raw_buffer[px + 2] = 48;
-                            self.raw_buffer[px + 3] = 255;
-                        }
-                    } else if x == 0 || x == self.width - 1 || y == 0 || y == self.height - 1 {
-                        self.raw_buffer[px] = 39;
-                        self.raw_buffer[px + 1] = 43;
-                        self.raw_buffer[px + 2] = 48;
-                        self.raw_buffer[px + 3] = 255;
-                    } else {
-                        // Dark studio neutral canvas #15171A
-                        self.raw_buffer[px] = 21;
-                        self.raw_buffer[px + 1] = 23;
-                        self.raw_buffer[px + 2] = 26;
-                        self.raw_buffer[px + 3] = 255;
-                    }
-                }
+        let Some(ffmpeg) = zeno_platform::find_ffmpeg() else {
+            return;
+        };
+        if let Some(info) = zeno_platform::probe_media(&self.file_path) {
+            let (mut w, mut h) = (info.width, info.height);
+            if w > MAX_DECODE_WIDTH {
+                h = (h as f32 * MAX_DECODE_WIDTH as f32 / w as f32) as u32;
+                w = MAX_DECODE_WIDTH;
             }
+            self.width = w.max(2) & !1;
+            self.height = h.max(2) & !1;
+            self.duration_seconds = info.duration_seconds.unwrap_or(0.0);
+        }
+        info!(
+            "Playing '{}' at {}x{}",
+            self.file_path, self.width, self.height
+        );
+        self.decoder = Some(Decoder::spawn(
+            ffmpeg,
+            self.file_path.clone(),
+            self.width,
+            self.height,
+            self.looping,
+        ));
+        self.healthy = true;
+    }
+
+    fn slate_reason(&self) -> (&'static str, String) {
+        if self.file_path.trim().is_empty() {
+            (
+                "No media selected",
+                "Choose a file in the source properties".into(),
+            )
+        } else if !Path::new(&self.file_path).exists() {
+            (
+                "Media not found",
+                Path::new(&self.file_path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| self.file_path.clone()),
+            )
+        } else if zeno_platform::find_ffmpeg().is_none() {
+            ("FFmpeg required", "Install FFmpeg to play video files".into())
+        } else {
+            ("Cannot play media", "The file could not be decoded".into())
         }
     }
 }
@@ -268,8 +313,9 @@ impl Source for VideoSource {
         if let SourceProperties::Video { path, looping } = properties {
             self.file_path = path.clone();
             self.looping = *looping;
-            self.current_time_seconds = 0.0;
-            self.stop();
+            if self.active {
+                self.open();
+            }
             Ok(())
         } else {
             Err(SourceError::InvalidProperties(
@@ -278,26 +324,17 @@ impl Source for VideoSource {
         }
     }
 
-    fn start(&mut self, device: &Device, queue: &Queue) -> Result<(), SourceError> {
+    fn start(&mut self, _device: &Device, _queue: &Queue) -> Result<(), SourceError> {
         self.active = true;
-        self.last_tick_time = -1.0;
-        self.try_spawn_ffmpeg();
-        self.render_frame(0.0);
-        self.texture_buffer.upload(
-            device,
-            queue,
-            self.width,
-            self.height,
-            &self.raw_buffer,
-            0.0,
-        );
+        self.started_at = None;
+        self.open();
         Ok(())
     }
 
     fn stop(&mut self) {
         self.active = false;
-        if let Some(mut proc) = self.ffmpeg_process.take() {
-            let _ = proc.kill();
+        if let Some(mut d) = self.decoder.take() {
+            d.shutdown();
         }
     }
 
@@ -309,47 +346,101 @@ impl Source for VideoSource {
         if !self.active {
             return;
         }
-
-        let interval = 1.0 / (self.target_fps as f64);
-        if self.last_tick_time >= 0.0 && (current_time - self.last_tick_time) < interval {
-            return;
-        }
-
-        if self.playing {
-            let dt = if self.last_tick_time >= 0.0 {
-                (current_time - self.last_tick_time).clamp(0.0, 0.5)
-            } else {
-                interval
-            };
-
-            self.current_time_seconds += dt;
-            if self.current_time_seconds >= self.duration_seconds {
-                if self.looping {
-                    self.current_time_seconds %= self.duration_seconds;
-                } else {
-                    self.current_time_seconds = self.duration_seconds;
-                    self.playing = false;
+        let started = *self.started_at.get_or_insert(current_time);
+        if let Some(dec) = &self.decoder {
+            let seq = dec.seq.load(Ordering::Acquire);
+            if seq != self.last_seq {
+                if let Some(frame) = dec.latest.lock().clone() {
+                    self.texture_buffer.upload(
+                        device,
+                        queue,
+                        self.width,
+                        self.height,
+                        &frame,
+                        current_time,
+                    );
+                    self.last_seq = seq;
+                    self.slate_shown = false;
                 }
+                return;
+            }
+            // Give the decoder a moment before declaring the file unplayable.
+            let failed = dec.finished.load(Ordering::SeqCst) && self.last_seq == 0;
+            if !failed && (self.last_seq > 0 || current_time - started < 3.0) {
+                return;
             }
         }
-
-        self.render_frame(current_time);
-        self.texture_buffer.upload(
-            device,
-            queue,
-            self.width,
-            self.height,
-            &self.raw_buffer,
-            current_time,
-        );
-        self.last_tick_time = current_time;
+        if !self.slate_shown {
+            let (title, detail) = self.slate_reason();
+            let slate = crate::slate::render_slate(self.width, self.height, title, &detail, false);
+            self.texture_buffer.upload(
+                device,
+                queue,
+                self.width,
+                self.height,
+                &slate,
+                current_time,
+            );
+            self.slate_shown = true;
+            self.healthy = false;
+        }
     }
 }
 
-impl Drop for VideoSource {
-    fn drop(&mut self) {
-        if let Some(mut proc) = self.ffmpeg_process.take() {
-            let _ = proc.kill();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_is_reported_not_faked() {
+        let v = VideoSource::new("clip", "/definitely/not/here.mp4");
+        assert_eq!(v.slate_reason().0, "Media not found");
+        let v = VideoSource::new("clip", "");
+        assert_eq!(v.slate_reason().0, "No media selected");
+    }
+
+    #[test]
+    fn decodes_a_generated_clip() {
+        let Some(ffmpeg) = zeno_platform::find_ffmpeg() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        let ok = zeno_platform::hidden_command(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x180:rate=30",
+                "-t",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-y",
+            ])
+            .arg(&clip)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok || zeno_platform::find_ffprobe().is_none() {
+            return;
         }
+        let mut v = VideoSource::new("clip", clip.to_string_lossy());
+        v.active = true;
+        v.open();
+        assert_eq!(v.dimensions(), (320, 180));
+        let dec = v.decoder.as_ref().unwrap();
+        let t0 = std::time::Instant::now();
+        while dec.seq.load(Ordering::Acquire) < 3 && t0.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            dec.seq.load(Ordering::Acquire) >= 3,
+            "decoder produced no frames"
+        );
+        assert_eq!(dec.latest.lock().as_ref().unwrap().len(), 320 * 180 * 4);
+        v.stop();
     }
 }

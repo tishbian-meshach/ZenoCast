@@ -13,6 +13,7 @@ pub mod error;
 pub mod image_source;
 pub mod ndi;
 pub mod registry;
+pub mod slate;
 pub mod source;
 pub mod spout;
 pub mod text_source;
@@ -76,7 +77,7 @@ mod tests {
     }
 
     #[test]
-    fn test_camera_capture_source_simulation_and_lifecycle() {
+    fn test_camera_without_device_shows_a_static_slate() {
         use pollster::FutureExt;
         use zeno_engine::GpuContext;
 
@@ -102,11 +103,11 @@ mod tests {
         assert_eq!(frame1.height, expected_h);
         assert_eq!(frame1.timestamp_seconds, 0.0);
 
-        // Update frame exceeding the camera's format frame interval
+        // The slate is uploaded once, not re-rendered every frame.
         let next_t = 1.0 / (source.format().frame_rate as f64) + 0.01;
         source.update(&gpu.device, &gpu.queue, next_t);
-        let frame2 = source.get_frame().expect("Frame ready at next_t");
-        assert_eq!(frame2.timestamp_seconds, next_t);
+        let frame2 = source.get_frame().expect("Frame still available");
+        assert_eq!(frame2.timestamp_seconds, 0.0);
 
         source.stop();
         assert!(!source.is_active());
