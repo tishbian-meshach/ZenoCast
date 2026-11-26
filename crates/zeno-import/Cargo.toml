@@ -24,3 +24,6 @@ tempfile = { workspace = true }
 [[test]]
 name = "importers_test"
 path = "../../tests/importers_test.rs"
+
+[lints]
+workspace = true

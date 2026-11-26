@@ -13,8 +13,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use zeno_output::encoder::{AudioEncoderSettings, EncoderKind, RateControl, VideoEncoderSettings};
-use zeno_output::service::OutputManager;
 use zeno_ui::dock::create_default_live_layout;
 use zeno_ui::dock::{db_to_volume, volume_to_db};
 use zeno_ui::preferences::UserPreferences;
@@ -75,26 +73,6 @@ fn create_test_app() -> ZenocastApp {
         ..Default::default()
     };
 
-    let v_settings = VideoEncoderSettings {
-        encoder_kind: EncoderKind::X264,
-        width: 1920,
-        height: 1080,
-        fps: 60.0,
-        rate_control: RateControl::Cbr,
-        bitrate_kbps: 6000,
-        max_bitrate_kbps: Some(6000),
-        keyframe_interval_seconds: 2.0,
-        preset: zeno_output::encoder::EncoderPreset::VeryFast,
-        profile: zeno_output::encoder::EncoderProfile::Main,
-        b_frames: 0,
-        handoff_mode: Default::default(),
-    };
-    let a_settings = AudioEncoderSettings {
-        sample_rate: 48000,
-        channels: 2,
-        bitrate_kbps: 160,
-    };
-    let output_manager = Arc::new(OutputManager::new_dry_run(v_settings, a_settings));
 
     ZenocastApp {
         project,
@@ -105,12 +83,10 @@ fn create_test_app() -> ZenocastApp {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -154,6 +130,7 @@ fn create_test_app() -> ZenocastApp {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     }
 }
 

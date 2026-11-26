@@ -55,4 +55,10 @@ impl GpuContext {
             queue,
         })
     }
+
+    /// `true` when rendering on a CPU rasteriser (lavapipe, WARP, SwiftShader…), where
+    /// real-time frame budgets do not apply.
+    pub fn is_software(&self) -> bool {
+        self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    }
 }

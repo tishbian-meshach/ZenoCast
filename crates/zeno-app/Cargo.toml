@@ -31,3 +31,6 @@ hot-reload = ["dep:hot-lib-reloader"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[lints]
+workspace = true

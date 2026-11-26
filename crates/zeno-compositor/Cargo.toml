@@ -40,3 +40,6 @@ path = "../../tests/esports_pack_test.rs"
 
 
 
+
+[lints]
+workspace = true

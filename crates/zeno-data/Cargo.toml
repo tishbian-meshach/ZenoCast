@@ -29,3 +29,6 @@ path = "../../tests/data_binding_test.rs"
 [[test]]
 name = "spreadsheet_integration_test"
 path = "../../tests/spreadsheet_integration_test.rs"
+
+[lints]
+workspace = true

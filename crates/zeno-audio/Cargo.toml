@@ -24,3 +24,6 @@ name = "audio_mixer_test"
 path = "../../tests/audio_mixer_test.rs"
 
 
+
+[lints]
+workspace = true

@@ -36,7 +36,6 @@ use zeno_media::{
     ImageSource, Source, SourceProperties, SourceRegistry, TextSource, VideoSource,
     WindowCaptureSource,
 };
-use zeno_output::service::OutputManager;
 
 /// Studio operation modes selectable from the top Mode menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,8 +105,6 @@ pub struct ZenocastApp {
     pub is_streaming: bool,
     /// Output recording state
     pub is_recording: bool,
-    /// Start timestamp for active stream
-    pub stream_start_time: Option<Instant>,
     /// Active transition kind
     pub active_transition_kind: String,
     /// Active transition duration in milliseconds
@@ -116,8 +113,10 @@ pub struct ZenocastApp {
     pub t_bar_progress: f32,
     /// Autosaver instance
     pub autosaver: Autosaver,
-    /// Output manager
-    pub output_manager: Arc<OutputManager>,
+    /// Live recording / streaming sessions
+    pub outputs: crate::outputs::StudioOutputs,
+    /// Operator notifications
+    pub toasts: crate::toast::Toasts,
     /// First-run setup and hardware auto-configuration wizard
     pub wizard: FirstRunWizard,
     /// Client-side licensing and anti-tamper manager
@@ -220,28 +219,6 @@ impl ZenocastApp {
         };
         let dock_state = create_default_live_layout();
 
-        let v_settings = zeno_output::encoder::VideoEncoderSettings {
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            width: project.settings.video.output_width,
-            height: project.settings.video.output_height,
-            fps: project.settings.video.fps,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: project.settings.output.video_bitrate_kbps,
-            max_bitrate_kbps: Some(project.settings.output.video_bitrate_kbps),
-            keyframe_interval_seconds: project.settings.output.keyframe_interval_seconds,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: zeno_output::encoder::TextureHandoffMode::default(),
-        };
-
-        let a_settings = zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: project.settings.audio.sample_rate,
-            channels: project.settings.audio.channels,
-            bitrate_kbps: project.settings.audio.bitrate_kbps,
-        };
-
-        let output_manager = Arc::new(OutputManager::new_dry_run(v_settings, a_settings));
 
         let source_registry = Arc::new(parking_lot::RwLock::new(SourceRegistry::new()));
         let mut compositor_opt = None;
@@ -348,14 +325,14 @@ impl ZenocastApp {
             show_settings: false,
             is_streaming: false,
             is_recording: false,
-            stream_start_time: None,
             active_transition_kind: "Fade".into(),
             transition_duration_ms: 300,
             t_bar_progress: 0.0,
             autosaver: Autosaver::new(
                 &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ),
-            output_manager,
+            outputs: Default::default(),
+            toasts: Default::default(),
             wizard: {
                 let mut w = FirstRunWizard::new();
                 w.is_open = false;
@@ -427,28 +404,6 @@ impl ZenocastApp {
             .or_else(|| project.active_scene_id.clone());
         let dock_state = create_default_live_layout();
 
-        let v_settings = zeno_output::encoder::VideoEncoderSettings {
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            width: project.settings.video.output_width,
-            height: project.settings.video.output_height,
-            fps: project.settings.video.fps,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: project.settings.output.video_bitrate_kbps,
-            max_bitrate_kbps: Some(project.settings.output.video_bitrate_kbps),
-            keyframe_interval_seconds: project.settings.output.keyframe_interval_seconds,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: zeno_output::encoder::TextureHandoffMode::default(),
-        };
-
-        let a_settings = zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: project.settings.audio.sample_rate,
-            channels: project.settings.audio.channels,
-            bitrate_kbps: project.settings.audio.bitrate_kbps,
-        };
-
-        let output_manager = Arc::new(OutputManager::new_dry_run(v_settings, a_settings));
         let source_registry = Arc::new(parking_lot::RwLock::new(SourceRegistry::new()));
 
         Self {
@@ -460,14 +415,12 @@ impl ZenocastApp {
             show_settings: false,
             is_streaming: false,
             is_recording: false,
-            stream_start_time: None,
             active_transition_kind: "Fade".into(),
             transition_duration_ms: 300,
             t_bar_progress: 0.0,
-            autosaver: Autosaver::new(
-                &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            ),
-            output_manager,
+            autosaver: Autosaver::new(&std::env::temp_dir().join("zenocast-headless")),
+            outputs: Default::default(),
+            toasts: Default::default(),
             wizard: {
                 let mut w = FirstRunWizard::new();
                 w.is_open = false;
@@ -1883,80 +1836,124 @@ impl ZenocastApp {
 
     /// Toggles live streaming output.
     pub fn toggle_streaming(&mut self) {
-        if self.is_streaming {
-            self.output_manager.stop_streaming();
+        if self.outputs.is_streaming() {
+            self.outputs.stop_streaming();
             self.is_streaming = false;
-            self.stream_start_time = None;
-            info!("Stopped live streaming");
-        } else {
-            let now_sec = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let license_state = self.license_client.get_state(now_sec);
-            if !AntiTamperGuard::can_broadcast_output(&license_state) {
-                tracing::warn!("Streaming refused: restricted license mode or tamper detected");
-                return;
-            }
-
-            let url = format!(
-                "{}/{}",
-                self.project
-                    .settings
-                    .output
-                    .stream_url
-                    .trim_end_matches('/'),
-                self.project.settings.output.stream_key
+            self.toasts.info("Stream ended");
+            return;
+        }
+        if !self.output_allowed() {
+            self.toasts.error(
+                "Streaming is disabled",
+                Some("The license is in restricted mode.".into()),
             );
-            if self.output_manager.start_streaming(&url).is_ok() {
+            return;
+        }
+        match self
+            .outputs
+            .start_streaming(&self.project.settings, self.output_dimensions())
+        {
+            Ok(()) => {
                 self.is_streaming = true;
-                self.stream_start_time = Some(Instant::now());
-                info!("Started live streaming to '{}'", url);
+                info!("Started live stream");
             }
+            Err(e) => self.toasts.error("Could not start stream", Some(e)),
         }
     }
 
     /// Toggles local recording output.
     pub fn toggle_recording(&mut self) {
-        if self.is_recording {
-            let _ = self
-                .output_manager
-                .stop_recording(self.project.settings.output.remux_to_mp4);
+        if self.outputs.is_recording() {
+            self.outputs.stop_recording();
             self.is_recording = false;
-            info!("Stopped recording");
-        } else {
-            let now_sec = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let license_state = self.license_client.get_state(now_sec);
-            if !AntiTamperGuard::can_broadcast_output(&license_state) {
-                tracing::warn!("Recording refused: restricted license mode or tamper detected");
-                return;
-            }
-
-            let path =
-                PathBuf::from(&self.project.settings.output.record_directory).join("recording.mkv");
-            if self.output_manager.start_recording(path).is_ok() {
+            return;
+        }
+        if !self.output_allowed() {
+            self.toasts.error(
+                "Recording is disabled",
+                Some("The license is in restricted mode.".into()),
+            );
+            return;
+        }
+        match self
+            .outputs
+            .start_recording(&self.project.settings, self.output_dimensions())
+        {
+            Ok(path) => {
                 self.is_recording = true;
-                info!("Started recording");
+                info!("Recording to {}", path.display());
             }
+            Err(e) => self.toasts.error("Could not start recording", Some(e)),
         }
     }
 
-    /// Formats stream elapsed time string.
+    fn output_allowed(&self) -> bool {
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        AntiTamperGuard::can_broadcast_output(&self.license_client.get_state(now_sec))
+    }
+
+    /// Size of the composited program frame.
+    pub fn output_dimensions(&self) -> (u32, u32) {
+        self.compositor
+            .read()
+            .as_ref()
+            .map(|c| c.dimensions())
+            .unwrap_or((
+                self.project.settings.video.output_width,
+                self.project.settings.video.output_height,
+            ))
+    }
+
+    /// Formats the elapsed time of the live stream, else the recording.
     pub fn stream_duration_string(&self) -> String {
-        if let Some(start) = self.stream_start_time {
-            let secs = start.elapsed().as_secs();
-            format!(
-                "{:02}:{:02}:{:02}",
-                secs / 3600,
-                (secs % 3600) / 60,
-                secs % 60
-            )
-        } else {
-            "00:00:00".into()
+        self.outputs
+            .streaming_elapsed()
+            .or_else(|| self.outputs.recording_elapsed())
+            .map(crate::outputs::format_hms)
+            .unwrap_or_else(|| "00:00:00".into())
+    }
+
+    /// Feeds the program frame to active outputs and reacts to session events.
+    fn tick_outputs(&mut self) {
+        use crate::outputs::OutputEvent;
+        if let (Some(device), Some(queue)) = (&self.wgpu_device, &self.wgpu_queue) {
+            let tex = self
+                .compositor
+                .read()
+                .as_ref()
+                .map(|c| c.program_texture().clone());
+            if let Some(tex) = tex {
+                self.outputs.feed_frame(device, queue, &tex);
+            }
         }
+        let events = self.outputs.poll_events();
+        for ev in events {
+            match ev {
+                OutputEvent::Started(_) => {}
+                OutputEvent::Failed(kind, reason) => {
+                    self.toasts
+                        .error(format!("{} stopped", kind.label()), Some(reason));
+                }
+                OutputEvent::Saved(path) => {
+                    self.toasts.success(
+                        "Recording saved",
+                        Some(path.display().to_string()),
+                    );
+                }
+                OutputEvent::StreamEnded => {}
+            }
+        }
+        self.is_recording = self.outputs.is_recording();
+        self.is_streaming = self.outputs.is_streaming();
+        self.control_state
+            .is_streaming
+            .store(self.is_streaming, std::sync::atomic::Ordering::Relaxed);
+        self.control_state
+            .is_recording
+            .store(self.is_recording, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Synchronizes OS-level global hotkeys using `global-hotkey`.
@@ -2874,6 +2871,7 @@ impl ZenocastApp {
             }
             ctx.request_repaint();
         }
+        self.tick_outputs();
 
         // 30-second periodic autosave check
         let _ = self.autosaver.check_and_save(&mut self.project);
@@ -3382,18 +3380,14 @@ impl ZenocastApp {
         let mut trigger_change_blend_method: Option<(String, crate::project::BlendingMethod)> =
             None;
 
-        let stats = self.output_manager.stats();
-        let fps = if stats.encode_time_ms > 0.0 {
-            (1000.0 / stats.encode_time_ms).min(60.0)
-        } else {
-            60.0
-        };
-        let dropped_percent = stats.dropped_percent;
-        let bitrate_kbps = if self.is_streaming && stats.current_bitrate_kbps > 0.0 {
-            stats.current_bitrate_kbps as u32
-        } else {
-            self.project.settings.output.video_bitrate_kbps
-        };
+        let live_stats = self
+            .outputs
+            .streaming_stats()
+            .or_else(|| self.outputs.recording_stats())
+            .unwrap_or_default();
+        let fps = live_stats.encode_fps;
+        let dropped_percent = live_stats.dropped_percent();
+        let bitrate_kbps = live_stats.bitrate_kbps.round() as u32;
         let stream_time = self.stream_duration_string();
 
         // Central Panel based on selected AppMode
@@ -4094,6 +4088,8 @@ impl ZenocastApp {
                 });
         }
 
+        self.toasts.show(ctx);
+
         // Render First-Run Setup Wizard if open
         self.wizard.ui(ctx, &mut self.project.settings);
     }
@@ -4752,16 +4748,9 @@ impl ZenocastApp {
 
     /// Performs graceful shutdown of output streams, recordings, and active sources.
     pub fn clean_exit(&mut self) {
-        if self.is_streaming {
-            self.output_manager.stop_streaming();
-            self.is_streaming = false;
-        }
-        if self.is_recording {
-            let _ = self
-                .output_manager
-                .stop_recording(self.project.settings.output.remux_to_mp4);
-            self.is_recording = false;
-        }
+        self.outputs.shutdown(std::time::Duration::from_secs(10));
+        self.is_streaming = false;
+        self.is_recording = false;
         self.source_registry.write().clear();
         info!("Clean application exit completed");
     }

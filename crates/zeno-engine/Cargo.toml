@@ -49,3 +49,6 @@ path = "../../tests/blend_modes_test.rs"
 
 
 
+
+[lints]
+workspace = true

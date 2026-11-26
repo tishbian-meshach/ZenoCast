@@ -42,3 +42,6 @@ path = "examples/capture_demo.rs"
 
 
 
+
+[lints]
+workspace = true

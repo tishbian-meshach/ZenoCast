@@ -20,3 +20,6 @@ pollster = { workspace = true }
 image = { workspace = true }
 wgpu = { workspace = true }
 
+
+[lints]
+workspace = true

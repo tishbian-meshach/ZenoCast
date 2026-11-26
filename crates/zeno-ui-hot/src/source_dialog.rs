@@ -69,6 +69,7 @@ pub enum SourceDialogAction {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn create_hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = std::process::Command::new(program);
     #[cfg(windows)]
     {

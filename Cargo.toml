@@ -25,7 +25,6 @@ version = "0.1.0"
 edition = "2021"
 authors = ["Zenocast Team"]
 license = "Proprietary"
-repository = "https://github.com/zenocast/zenocast"
 
 [workspace.dependencies]
 zeno-core = { path = "crates/zeno-core" }
@@ -39,10 +38,7 @@ zeno-audio = { path = "crates/zeno-audio" }
 zeno-compositor = { path = "crates/zeno-compositor" }
 zeno-output = { path = "crates/zeno-output" }
 zeno-control = { path = "crates/zeno-control" }
-zeno-platform = { path = "crates/zeno-platform" }
 zeno-license = { path = "crates/zeno-license" }
-zeno-ui = { path = "crates/zeno-ui" }
-zeno-ui-hot = { path = "crates/zeno-ui-hot" }
 
 # Common third-party dependencies
 serde = { version = "1.0", features = ["derive"] }
@@ -60,7 +56,6 @@ wgpu = "24"
 bytemuck = { version = "1.20", features = ["derive"] }
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 windows = { version = "0.58", default-features = false }
 parking_lot = "0.12"
 crossbeam-channel = "0.5"

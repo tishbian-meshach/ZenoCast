@@ -32,3 +32,6 @@ windows = { workspace = true, features = [
     "Graphics_DirectX_Direct3D11",
 ] }
 
+
+[lints]
+workspace = true

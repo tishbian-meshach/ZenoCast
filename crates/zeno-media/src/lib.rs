@@ -46,6 +46,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn test_device_enumeration() {
         let manager = DeviceManager::new();
         let displays = manager.list_displays();
@@ -124,6 +125,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn test_display_source_primary_initialization() {
         let display_res = DisplayCaptureSource::primary();
         assert!(

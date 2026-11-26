@@ -64,3 +64,6 @@ path = "../../tests/obs_parity_v1_4_test.rs"
 [[test]]
 name = "filters_test"
 path = "../../tests/filters_test.rs"
+
+[lints]
+workspace = true

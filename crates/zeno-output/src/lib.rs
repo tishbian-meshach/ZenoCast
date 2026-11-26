@@ -11,6 +11,7 @@ pub mod ndi;
 pub mod pipeline;
 pub mod replay;
 pub mod service;
+pub mod readback;
 pub mod session;
 pub mod spout;
 pub mod srt;

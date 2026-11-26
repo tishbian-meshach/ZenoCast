@@ -14,8 +14,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tempfile::tempdir;
-use zeno_output::encoder::{AudioEncoderSettings, EncoderKind, RateControl, VideoEncoderSettings};
-use zeno_output::service::OutputManager;
 use zeno_ui::dock::create_default_live_layout;
 use zeno_ui::project::{Autosaver, Project, SceneDefinition, SourceDefinition, SourceKind};
 use zeno_ui::theme::{
@@ -108,26 +106,6 @@ fn test_m8_preview_to_program_transition_switching() {
         ..Default::default()
     };
 
-    let v_settings = VideoEncoderSettings {
-        encoder_kind: EncoderKind::X264,
-        width: 1920,
-        height: 1080,
-        fps: 60.0,
-        rate_control: RateControl::Cbr,
-        bitrate_kbps: 6000,
-        max_bitrate_kbps: Some(6000),
-        keyframe_interval_seconds: 2.0,
-        preset: zeno_output::encoder::EncoderPreset::VeryFast,
-        profile: zeno_output::encoder::EncoderProfile::Main,
-        b_frames: 0,
-        handoff_mode: Default::default(),
-    };
-    let a_settings = AudioEncoderSettings {
-        sample_rate: 48000,
-        channels: 2,
-        bitrate_kbps: 160,
-    };
-    let output_manager = Arc::new(OutputManager::new_dry_run(v_settings, a_settings));
 
     let mut app = ZenocastApp {
         project,
@@ -138,12 +116,10 @@ fn test_m8_preview_to_program_transition_switching() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -187,6 +163,7 @@ fn test_m8_preview_to_program_transition_switching() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     assert_eq!(
@@ -216,26 +193,6 @@ fn test_m8_preview_to_program_transition_switching() {
 #[test]
 fn test_m8_one_click_live_streaming_and_recording() {
     let project = Project::default();
-    let v_settings = VideoEncoderSettings {
-        encoder_kind: EncoderKind::X264,
-        width: 1920,
-        height: 1080,
-        fps: 60.0,
-        rate_control: RateControl::Cbr,
-        bitrate_kbps: 6000,
-        max_bitrate_kbps: Some(6000),
-        keyframe_interval_seconds: 2.0,
-        preset: zeno_output::encoder::EncoderPreset::VeryFast,
-        profile: zeno_output::encoder::EncoderProfile::Main,
-        b_frames: 0,
-        handoff_mode: Default::default(),
-    };
-    let a_settings = AudioEncoderSettings {
-        sample_rate: 48000,
-        channels: 2,
-        bitrate_kbps: 160,
-    };
-    let output_manager = Arc::new(OutputManager::new_dry_run(v_settings, a_settings));
 
     let mut app = ZenocastApp {
         project,
@@ -246,12 +203,10 @@ fn test_m8_one_click_live_streaming_and_recording() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -295,27 +250,17 @@ fn test_m8_one_click_live_streaming_and_recording() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     assert!(!app.is_streaming);
     assert!(!app.is_recording);
 
-    // Operator clicks Start Streaming
-    app.toggle_streaming();
-    assert!(app.is_streaming);
-    assert!(app.stream_start_time.is_some());
-
-    // Operator clicks Start Recording
-    app.toggle_recording();
-    assert!(app.is_recording);
-
-    // Operator clicks Stop Streaming & Stop Recording
+    // Without a configured stream key, streaming refuses to start and says why.
+    app.project.settings.output.stream_key.clear();
     app.toggle_streaming();
     assert!(!app.is_streaming);
-    assert!(app.stream_start_time.is_none());
-
-    app.toggle_recording();
-    assert!(!app.is_recording);
+    assert!(app.toasts.latest().is_some());
 }
 
 #[test]
@@ -408,27 +353,6 @@ fn test_section_2_1_wire_source_creation_to_real_backend_and_live_preview() {
     project.scenes.retain(|s| s.id == "scene_gameplay");
     project.scenes[0].sources.clear();
 
-    let output_manager = Arc::new(OutputManager::new_dry_run(
-        zeno_output::encoder::VideoEncoderSettings {
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            width: 1920,
-            height: 1080,
-            fps: 60.0,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: 6000,
-            max_bitrate_kbps: Some(6000),
-            keyframe_interval_seconds: 2.0,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: Default::default(),
-        },
-        zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: 48000,
-            channels: 2,
-            bitrate_kbps: 160,
-        },
-    ));
 
     let mut app = ZenocastApp {
         project,
@@ -439,12 +363,10 @@ fn test_section_2_1_wire_source_creation_to_real_backend_and_live_preview() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -488,6 +410,7 @@ fn test_section_2_1_wire_source_creation_to_real_backend_and_live_preview() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     // Step 1: User adds a real backend source through the source dialog flow
@@ -645,27 +568,6 @@ fn test_section_2_2_all_ten_source_types_and_resource_lifecycle() {
     comp.set_program(sc_id);
     comp.set_preview(sc_id);
 
-    let output_manager = Arc::new(OutputManager::new_dry_run(
-        zeno_output::encoder::VideoEncoderSettings {
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            width: 1920,
-            height: 1080,
-            fps: 60.0,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: 6000,
-            max_bitrate_kbps: Some(6000),
-            keyframe_interval_seconds: 2.0,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: Default::default(),
-        },
-        zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: 48000,
-            channels: 2,
-            bitrate_kbps: 160,
-        },
-    ));
 
     let mut app = ZenocastApp {
         project,
@@ -676,12 +578,10 @@ fn test_section_2_2_all_ten_source_types_and_resource_lifecycle() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Cut".into(),
         transition_duration_ms: 0,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -725,6 +625,7 @@ fn test_section_2_2_all_ten_source_types_and_resource_lifecycle() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     // The 10 broadcast source types required by Section 2.2
@@ -928,27 +829,6 @@ fn test_section_3_ui_interactivity_audit_wiring() {
         zeno_compositor::SceneCompositor::new(device.clone(), queue.clone(), 1920, 1080, 60.0);
 
     let project = Project::default();
-    let output_manager = Arc::new(OutputManager::new_dry_run(
-        zeno_output::encoder::VideoEncoderSettings {
-            width: 1920,
-            height: 1080,
-            fps: 60.0,
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: 6000,
-            max_bitrate_kbps: Some(6000),
-            keyframe_interval_seconds: 2.0,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: Default::default(),
-        },
-        zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: 48000,
-            channels: 2,
-            bitrate_kbps: 160,
-        },
-    ));
 
     let mut app = ZenocastApp {
         project,
@@ -959,12 +839,10 @@ fn test_section_3_ui_interactivity_audit_wiring() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -1008,6 +886,7 @@ fn test_section_3_ui_interactivity_audit_wiring() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     // 1. AppMode Switching
@@ -1174,15 +1053,8 @@ fn test_section_3_ui_interactivity_audit_wiring() {
     assert_eq!(app.project.active_scene_id, init_preview);
     assert_eq!(app.t_bar_progress, 0.0);
 
-    // 7. Streaming & Clean Shutdown (on_exit)
-    app.toggle_streaming();
-    assert!(app.is_streaming);
-    assert!(app.stream_start_time.is_some());
-    let dur = app.stream_duration_string();
-    assert_eq!(dur, "00:00:00");
-
-    let stats = app.output_manager.stats();
-    assert!(stats.dropped_percent >= 0.0);
+    // 7. Clean Shutdown (on_exit)
+    assert_eq!(app.stream_duration_string(), "00:00:00");
 
     // Clean exit
     <ZenocastApp as eframe::App>::on_exit(&mut app);
@@ -1217,27 +1089,6 @@ fn test_source_reordering_live_studio() {
     comp.set_program(sc_id);
     comp.set_preview(sc_id);
 
-    let output_manager = Arc::new(OutputManager::new_dry_run(
-        zeno_output::encoder::VideoEncoderSettings {
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            width: 1920,
-            height: 1080,
-            fps: 60.0,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: 6000,
-            max_bitrate_kbps: Some(6000),
-            keyframe_interval_seconds: 2.0,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: Default::default(),
-        },
-        zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: 48000,
-            channels: 2,
-            bitrate_kbps: 160,
-        },
-    ));
 
     let mut app = ZenocastApp {
         project,
@@ -1248,12 +1099,10 @@ fn test_source_reordering_live_studio() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -1297,6 +1146,7 @@ fn test_source_reordering_live_studio() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     // Start with 2 default sources: src_display (idx 0), src_cam (idx 1)
@@ -1553,27 +1403,6 @@ fn test_section_4_eye_lock_visibility_and_safety_controls() {
         preview_scene_id: Some("scene_gameplay".into()),
         ..Default::default()
     };
-    let output_manager = Arc::new(OutputManager::new_dry_run(
-        zeno_output::encoder::VideoEncoderSettings {
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            width: 1920,
-            height: 1080,
-            fps: 60.0,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: 6000,
-            max_bitrate_kbps: Some(6000),
-            keyframe_interval_seconds: 2.0,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: Default::default(),
-        },
-        zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: 48000,
-            channels: 2,
-            bitrate_kbps: 160,
-        },
-    ));
 
     let mut app = ZenocastApp {
         project: project.clone(),
@@ -1584,12 +1413,10 @@ fn test_section_4_eye_lock_visibility_and_safety_controls() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -1633,6 +1460,7 @@ fn test_section_4_eye_lock_visibility_and_safety_controls() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     // 1. Initial State: src_display is visible and not locked
@@ -1727,27 +1555,6 @@ fn test_section_4_eye_lock_visibility_and_safety_controls() {
 #[test]
 fn test_section_1_normal_mode_default_and_studio_mode_toggle() {
     let project = Project::default();
-    let output_manager = Arc::new(OutputManager::new_dry_run(
-        zeno_output::encoder::VideoEncoderSettings {
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            width: 1920,
-            height: 1080,
-            fps: 60.0,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: 6000,
-            max_bitrate_kbps: Some(6000),
-            keyframe_interval_seconds: 2.0,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: Default::default(),
-        },
-        zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: 48000,
-            channels: 2,
-            bitrate_kbps: 160,
-        },
-    ));
 
     let mut app = ZenocastApp {
         project,
@@ -1758,12 +1565,10 @@ fn test_section_1_normal_mode_default_and_studio_mode_toggle() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -1807,6 +1612,7 @@ fn test_section_1_normal_mode_default_and_studio_mode_toggle() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     // 1. Initial State: Normal Mode by default
@@ -1853,27 +1659,6 @@ fn test_section_2_split_pane_layout_and_panel_resizing() {
     assert!(surface[egui_dock::NodeIndex::root()].is_parent());
 
     let project = Project::default();
-    let output_manager = Arc::new(OutputManager::new_dry_run(
-        zeno_output::encoder::VideoEncoderSettings {
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            width: 1920,
-            height: 1080,
-            fps: 60.0,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: 6000,
-            max_bitrate_kbps: Some(6000),
-            keyframe_interval_seconds: 2.0,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: Default::default(),
-        },
-        zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: 48000,
-            channels: 2,
-            bitrate_kbps: 160,
-        },
-    ));
 
     let mut app = ZenocastApp {
         project,
@@ -1884,12 +1669,10 @@ fn test_section_2_split_pane_layout_and_panel_resizing() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -1933,6 +1716,7 @@ fn test_section_2_split_pane_layout_and_panel_resizing() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     let ctx = egui::Context::default();
@@ -1978,27 +1762,6 @@ fn test_section_2_split_pane_layout_and_panel_resizing() {
 #[test]
 fn test_v1_6_normal_mode_transform_and_deselect() {
     let project = Project::default();
-    let output_manager = Arc::new(OutputManager::new_dry_run(
-        zeno_output::encoder::VideoEncoderSettings {
-            encoder_kind: zeno_output::encoder::EncoderKind::X264,
-            width: 1920,
-            height: 1080,
-            fps: 60.0,
-            rate_control: zeno_output::encoder::RateControl::Cbr,
-            bitrate_kbps: 6000,
-            max_bitrate_kbps: Some(6000),
-            keyframe_interval_seconds: 2.0,
-            preset: zeno_output::encoder::EncoderPreset::VeryFast,
-            profile: zeno_output::encoder::EncoderProfile::Main,
-            b_frames: 0,
-            handoff_mode: Default::default(),
-        },
-        zeno_output::encoder::AudioEncoderSettings {
-            sample_rate: 48000,
-            channels: 2,
-            bitrate_kbps: 160,
-        },
-    ));
 
     let mut app = ZenocastApp {
         project,
@@ -2009,12 +1772,10 @@ fn test_v1_6_normal_mode_transform_and_deselect() {
         show_settings: false,
         is_streaming: false,
         is_recording: false,
-        stream_start_time: None,
         active_transition_kind: "Fade".into(),
         transition_duration_ms: 300,
         t_bar_progress: 0.0,
         autosaver: Autosaver::new(Path::new(".")),
-        output_manager,
         wizard: zeno_ui::FirstRunWizard::new(),
         license_client: Arc::new(zeno_license::LicenseClient::new_mock_valid()),
         license_key_input: String::new(),
@@ -2058,6 +1819,7 @@ fn test_v1_6_normal_mode_transform_and_deselect() {
         filter_dialog: Default::default(),
         preview_locked: false,
         preview_scaling_mode: zeno_ui::project::PreviewScalingMode::ScaleToWindow,
+        ..ZenocastApp::new_headless()
     };
 
     // 1. Verify Normal Mode by default

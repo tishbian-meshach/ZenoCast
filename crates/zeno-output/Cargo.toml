@@ -42,3 +42,6 @@ path = "../../tests/youtube_integration_test.rs"
 name = "hardening_test"
 path = "../../tests/hardening_test.rs"
 
+
+[lints]
+workspace = true

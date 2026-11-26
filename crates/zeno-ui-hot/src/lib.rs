@@ -13,6 +13,7 @@ pub mod hotkey_registry;
 pub mod icon;
 pub mod import_dialog;
 pub mod log_viewer;
+pub mod outputs;
 pub mod overlay_control;
 pub mod performance_hud;
 pub mod preferences;
@@ -21,6 +22,7 @@ pub mod settings;
 pub mod source_dialog;
 pub mod spreadsheet_panel;
 pub mod theme;
+pub mod toast;
 pub mod transform_gizmo;
 pub mod wizard;
 

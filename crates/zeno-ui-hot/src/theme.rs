@@ -35,7 +35,8 @@ pub const HOVER_OVERLAY: Color32 = Color32::from_rgba_premultiplied(25, 25, 25, 
 pub const PRESS_OVERLAY: Color32 = Color32::from_rgba_premultiplied(50, 50, 50, 50);
 
 // Status indicator alias mapped to standard neutral text
-pub const GREEN_OK: Color32 = TEXT;
+pub const GREEN_OK: Color32 = Color32::from_rgb(0x3D, 0xD6, 0x8C);
+pub const BORDER: Color32 = SURFACE_3;
 
 // Spacing & Sizing Constants
 pub const GRID_UNIT: f32 = 8.0;

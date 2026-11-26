@@ -25,3 +25,6 @@ tempfile = { workspace = true }
 [[test]]
 name = "control_api_overlay_test"
 path = "../../tests/control_api_overlay_test.rs"
+
+[lints]
+workspace = true
