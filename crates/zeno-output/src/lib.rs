@@ -11,6 +11,7 @@ pub mod ndi;
 pub mod pipeline;
 pub mod replay;
 pub mod service;
+pub mod session;
 pub mod spout;
 pub mod srt;
 pub mod stats;
@@ -30,6 +31,10 @@ pub use replay::{
     ReplaySaveReport,
 };
 pub use service::OutputManager;
+pub use session::{
+    find_ffmpeg, redact_stream_url, timestamped_recording_path, OutputSession, OutputTarget,
+    SessionConfig, SessionState, SessionStats,
+};
 pub use spout::SpoutOutput;
 pub use srt::{SrtConfig, SrtMode};
 pub use stats::LiveOutputStats;
