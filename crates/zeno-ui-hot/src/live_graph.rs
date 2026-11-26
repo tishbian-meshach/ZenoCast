@@ -232,6 +232,78 @@ impl ZenocastApp {
         }
     }
 
+    /// Brings backends and compositor scenes in line with the project without restarting
+    /// sources that are still in use (used after undo/redo and bulk edits).
+    pub fn reconcile_live_graph(&mut self) {
+        let mut wanted: HashSet<String> = HashSet::new();
+        let mut to_create: Vec<SourceDefinition> = Vec::new();
+        {
+            let registry = self.source_registry.read();
+            for def in self.project.scenes.iter().flat_map(|s| &s.sources) {
+                let id = def.underlying_source_id().to_string();
+                if wanted.insert(id.clone()) && !registry.contains(string_to_source_id(&id)) {
+                    to_create.push(def.clone());
+                }
+            }
+        }
+        {
+            let mut registry = self.source_registry.write();
+            let stale: Vec<_> = registry
+                .list()
+                .into_iter()
+                .map(|(id, ..)| id)
+                .filter(|id| !wanted.contains(&id.to_string()))
+                .collect();
+            for id in stale {
+                if let Some(mut src) = registry.force_unregister(id) {
+                    src.stop();
+                }
+            }
+            for def in to_create {
+                let mut backend = build_source_backend(&def);
+                if let (Some(dev), Some(q)) = (&self.wgpu_device, &self.wgpu_queue) {
+                    let _ = backend.start(dev, q);
+                }
+                registry.register(backend);
+            }
+        }
+        self.text_binding_cache.clear();
+
+        if let Some(ref mut comp) = *self.compositor.write() {
+            comp.clear_scenes();
+            let (cw, ch) = (comp.width() as f32, comp.height() as f32);
+            for scene_def in &self.project.scenes {
+                let mut scene = Scene::new(&scene_def.name);
+                scene.id = string_to_scene_id(&scene_def.id);
+                for def in &scene_def.sources {
+                    scene.add_item(scene_item_for(def, cw, ch));
+                }
+                comp.add_scene(scene);
+            }
+            if let Some(ref act) = self.project.active_scene_id {
+                comp.set_program(string_to_scene_id(act));
+            }
+            let preview = self
+                .project
+                .preview_scene_id
+                .clone()
+                .or_else(|| self.project.active_scene_id.clone());
+            if let Some(prev) = preview {
+                comp.preview_working_scene = None;
+                comp.set_preview(string_to_scene_id(&prev));
+                // Keep un-committed Studio Mode edits visible in the preview.
+                if let Some((ref wid, ref sources)) = self.project.preview_working_sources {
+                    if *wid == prev {
+                        if let Some(working) = comp.preview_working_scene_mut() {
+                            working.items =
+                                sources.iter().map(|d| scene_item_for(d, cw, ch)).collect();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Copies the live data store into the project (so it is saved with the show).
     pub fn capture_live_data(&mut self) {
         self.project.live_data = self.data_store.to_snapshot().values.into_iter().collect();

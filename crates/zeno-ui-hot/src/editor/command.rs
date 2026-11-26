@@ -255,7 +255,7 @@ impl EditorCommand for AddPositionKeyframeCommand {
             let mut kfs = layer.transform.position.as_keyframes().to_vec();
             kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
             kfs.push(self.keyframe.clone());
-            kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+            kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
             layer.transform.position = zeno_core::Property::keyframes(kfs);
         }
     }
@@ -291,7 +291,7 @@ impl EditorCommand for AddOpacityKeyframeCommand {
             let mut kfs = layer.transform.opacity_percent.as_keyframes().to_vec();
             kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
             kfs.push(self.keyframe.clone());
-            kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+            kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
             layer.transform.opacity_percent = zeno_core::Property::keyframes(kfs);
         }
     }
@@ -375,7 +375,7 @@ impl EditorCommand for AddScaleKeyframeCommand {
             let mut kfs = layer.transform.scale_percent.as_keyframes().to_vec();
             kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
             kfs.push(self.keyframe.clone());
-            kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+            kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
             layer.transform.scale_percent = zeno_core::Property::keyframes(kfs);
         }
     }
@@ -411,7 +411,7 @@ impl EditorCommand for AddRotationKeyframeCommand {
             let mut kfs = layer.transform.rotation_degrees.as_keyframes().to_vec();
             kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
             kfs.push(self.keyframe.clone());
-            kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+            kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
             layer.transform.rotation_degrees = zeno_core::Property::keyframes(kfs);
         }
     }
@@ -505,7 +505,7 @@ impl EditorCommand for DeleteKeyframeCommand {
                     if let Some(kf) = self.deleted_vec.take() {
                         let mut kfs = layer.transform.position.as_keyframes().to_vec();
                         kfs.push(kf);
-                        kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                        kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                         layer.transform.position = zeno_core::Property::keyframes(kfs);
                     }
                 }
@@ -513,7 +513,7 @@ impl EditorCommand for DeleteKeyframeCommand {
                     if let Some(kf) = self.deleted_vec.take() {
                         let mut kfs = layer.transform.scale_percent.as_keyframes().to_vec();
                         kfs.push(kf);
-                        kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                        kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                         layer.transform.scale_percent = zeno_core::Property::keyframes(kfs);
                     }
                 }
@@ -521,7 +521,7 @@ impl EditorCommand for DeleteKeyframeCommand {
                     if let Some(kf) = self.deleted_vec.take() {
                         let mut kfs = layer.transform.rotation_degrees.as_keyframes().to_vec();
                         kfs.push(kf);
-                        kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                        kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                         layer.transform.rotation_degrees = zeno_core::Property::keyframes(kfs);
                     }
                 }
@@ -529,7 +529,7 @@ impl EditorCommand for DeleteKeyframeCommand {
                     if let Some(kf) = self.deleted_f32.take() {
                         let mut kfs = layer.transform.opacity_percent.as_keyframes().to_vec();
                         kfs.push(kf);
-                        kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                        kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                         layer.transform.opacity_percent = zeno_core::Property::keyframes(kfs);
                     }
                 }
@@ -573,7 +573,7 @@ impl EditorCommand for MoveKeyframeCommand {
                     {
                         kf.time_seconds = self.new_time;
                     }
-                    kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                    kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                     layer.transform.position = zeno_core::Property::keyframes(kfs);
                 }
                 AnimProperty::Scale => {
@@ -584,7 +584,7 @@ impl EditorCommand for MoveKeyframeCommand {
                     {
                         kf.time_seconds = self.new_time;
                     }
-                    kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                    kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                     layer.transform.scale_percent = zeno_core::Property::keyframes(kfs);
                 }
                 AnimProperty::Rotation => {
@@ -595,7 +595,7 @@ impl EditorCommand for MoveKeyframeCommand {
                     {
                         kf.time_seconds = self.new_time;
                     }
-                    kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                    kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                     layer.transform.rotation_degrees = zeno_core::Property::keyframes(kfs);
                 }
                 AnimProperty::Opacity => {
@@ -606,7 +606,7 @@ impl EditorCommand for MoveKeyframeCommand {
                     {
                         kf.time_seconds = self.new_time;
                     }
-                    kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                    kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                     layer.transform.opacity_percent = zeno_core::Property::keyframes(kfs);
                 }
             }
@@ -624,7 +624,7 @@ impl EditorCommand for MoveKeyframeCommand {
                     {
                         kf.time_seconds = self.old_time;
                     }
-                    kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                    kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                     layer.transform.position = zeno_core::Property::keyframes(kfs);
                 }
                 AnimProperty::Scale => {
@@ -635,7 +635,7 @@ impl EditorCommand for MoveKeyframeCommand {
                     {
                         kf.time_seconds = self.old_time;
                     }
-                    kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                    kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                     layer.transform.scale_percent = zeno_core::Property::keyframes(kfs);
                 }
                 AnimProperty::Rotation => {
@@ -646,7 +646,7 @@ impl EditorCommand for MoveKeyframeCommand {
                     {
                         kf.time_seconds = self.old_time;
                     }
-                    kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                    kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                     layer.transform.rotation_degrees = zeno_core::Property::keyframes(kfs);
                 }
                 AnimProperty::Opacity => {
@@ -657,7 +657,7 @@ impl EditorCommand for MoveKeyframeCommand {
                     {
                         kf.time_seconds = self.old_time;
                     }
-                    kfs.sort_by(|a, b| a.time_seconds.partial_cmp(&b.time_seconds).unwrap());
+                    kfs.sort_by(|a, b| a.time_seconds.total_cmp(&b.time_seconds));
                     layer.transform.opacity_percent = zeno_core::Property::keyframes(kfs);
                 }
             }

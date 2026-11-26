@@ -989,7 +989,7 @@ impl SourceDialogState {
                                 {
                                     ui.colored_label(
                                         AMBER_WARN,
-                                        "Notice: Media file does not exist on disk (test placeholder will be rendered)",
+                                        "This file does not exist. The source will show a \"Media not found\" slate.",
                                     );
                                 }
                             }

@@ -125,7 +125,8 @@ fn parse_probe_json(json: &str) -> Option<MediaInfo> {
                 info.height = field(obj, "height")?.parse().ok()?;
                 if let Some(r) = field(obj, "avg_frame_rate") {
                     if let Some((n, d)) = r.split_once('/') {
-                        let (n, d): (f32, f32) = (n.parse().unwrap_or(0.0), d.parse().unwrap_or(0.0));
+                        let (n, d): (f32, f32) =
+                            (n.parse().unwrap_or(0.0), d.parse().unwrap_or(0.0));
                         if n > 0.0 && d > 0.0 {
                             info.fps = n / d;
                         }

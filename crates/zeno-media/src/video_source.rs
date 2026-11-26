@@ -261,7 +261,10 @@ impl VideoSource {
                     .unwrap_or_else(|| self.file_path.clone()),
             )
         } else if zeno_platform::find_ffmpeg().is_none() {
-            ("FFmpeg required", "Install FFmpeg to play video files".into())
+            (
+                "FFmpeg required",
+                "Install FFmpeg to play video files".into(),
+            )
         } else {
             ("Cannot play media", "The file could not be decoded".into())
         }

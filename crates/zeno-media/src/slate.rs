@@ -19,7 +19,11 @@ pub fn render_slate(width: u32, height: u32, title: &str, detail: &str, bgra: bo
     let stripe = (w.min(h) / 24).max(6);
     for y in 0..h {
         for x in 0..w {
-            let c = if ((x + y) / stripe) % 2 == 0 { BG } else { STRIPE };
+            let c = if ((x + y) / stripe) % 2 == 0 {
+                BG
+            } else {
+                STRIPE
+            };
             let o = (y * w + x) * 4;
             buf[o..o + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
         }
@@ -33,38 +37,39 @@ pub fn render_slate(width: u32, height: u32, title: &str, detail: &str, bgra: bo
     let total = title_h + detail_h;
     let top = (h as u32).saturating_sub(total) / 2;
 
-    let overlay = |buf: &mut [u8], text: &str, size: f32, color: [f32; 4], font: &str, y0: u32, bh: u32| {
-        if text.is_empty() || bh == 0 {
-            return;
-        }
-        let mut t = TextSource::new("slate", text, size, color, block_w.max(64), bh.max(32))
-            .with_font(font);
-        let rgba = t.rasterize_to_vec();
-        let (tw, th) = (block_w.max(64) as usize, bh.max(32) as usize);
-        let x0 = (w.saturating_sub(tw)) / 2;
-        for ty in 0..th {
-            let y = y0 as usize + ty;
-            if y >= h {
-                break;
+    let overlay =
+        |buf: &mut [u8], text: &str, size: f32, color: [f32; 4], font: &str, y0: u32, bh: u32| {
+            if text.is_empty() || bh == 0 {
+                return;
             }
-            for tx in 0..tw {
-                let x = x0 + tx;
-                if x >= w {
+            let mut t = TextSource::new("slate", text, size, color, block_w.max(64), bh.max(32))
+                .with_font(font);
+            let rgba = t.rasterize_to_vec();
+            let (tw, th) = (block_w.max(64) as usize, bh.max(32) as usize);
+            let x0 = (w.saturating_sub(tw)) / 2;
+            for ty in 0..th {
+                let y = y0 as usize + ty;
+                if y >= h {
                     break;
                 }
-                let s = (ty * tw + tx) * 4;
-                let a = rgba[s + 3] as u32;
-                if a == 0 {
-                    continue;
-                }
-                let o = (y * w + x) * 4;
-                for k in 0..3 {
-                    buf[o + k] =
-                        ((rgba[s + k] as u32 * a + buf[o + k] as u32 * (255 - a)) / 255) as u8;
+                for tx in 0..tw {
+                    let x = x0 + tx;
+                    if x >= w {
+                        break;
+                    }
+                    let s = (ty * tw + tx) * 4;
+                    let a = rgba[s + 3] as u32;
+                    if a == 0 {
+                        continue;
+                    }
+                    let o = (y * w + x) * 4;
+                    for k in 0..3 {
+                        buf[o + k] =
+                            ((rgba[s + k] as u32 * a + buf[o + k] as u32 * (255 - a)) / 255) as u8;
+                    }
                 }
             }
-        }
-    };
+        };
     overlay(
         &mut buf,
         title,

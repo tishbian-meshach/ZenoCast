@@ -80,7 +80,10 @@ impl ImageSource {
         self.width = 1280;
         self.height = 720;
         let (title, detail) = if self.file_path.trim().is_empty() {
-            ("No image selected", "Choose a file in the source properties".to_string())
+            (
+                "No image selected",
+                "Choose a file in the source properties".to_string(),
+            )
         } else if !path.exists() {
             (
                 "Image not found",
@@ -89,7 +92,10 @@ impl ImageSource {
                     .unwrap_or_else(|| self.file_path.clone()),
             )
         } else {
-            ("Unsupported image", "Use PNG, JPEG, GIF or WebP".to_string())
+            (
+                "Unsupported image",
+                "Use PNG, JPEG, GIF or WebP".to_string(),
+            )
         };
         self.raw_buffer =
             crate::slate::render_slate(self.width, self.height, title, &detail, false);

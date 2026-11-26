@@ -396,10 +396,17 @@ impl FirstRunWizard {
         }
 
         let mut applied = false;
+        let mut open = true;
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        crate::chrome::modal_backdrop(ctx);
 
-        Window::new("Zenocast Studio - First-Run Setup Wizard")
+        Window::new("Setup Wizard")
             .collapsible(false)
             .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .fixed_size(vec2(640.0, 480.0))
             .show(ctx, |ui| {
                 ui.add_space(GRID_UNIT);
@@ -428,7 +435,7 @@ impl FirstRunWizard {
                 // Main wizard page content
                 match self.step {
                     WizardStep::Welcome => {
-                        ui.heading("Welcome to Zenocast Live Broadcast Studio");
+                        ui.heading("Welcome to Zenocast");
                         ui.add_space(GRID_UNIT);
                         ui.label("Zenocast delivers integrated esports motion graphics, multi-camera capture, and hardware-accelerated broadcast streaming in a single unified desktop application.");
                         ui.add_space(GRID_UNIT);
@@ -567,6 +574,9 @@ impl FirstRunWizard {
                 });
             });
 
+        if !open {
+            self.is_open = false;
+        }
         applied
     }
 }

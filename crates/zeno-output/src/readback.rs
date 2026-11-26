@@ -123,6 +123,26 @@ impl FrameReadback {
         true
     }
 
+    /// Copies `texture` and waits for the result (for one-off grabs such as screenshots).
+    pub fn capture_blocking(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+    ) -> Option<Vec<u8>> {
+        let size = texture.size();
+        let mut rb = Self::new(device, size.width, size.height);
+        if !rb.capture(device, queue, texture) {
+            return None;
+        }
+        for _ in 0..200 {
+            let _ = device.poll(wgpu::Maintain::Wait);
+            if let Some(frame) = rb.poll(device) {
+                return Some(Arc::try_unwrap(frame).unwrap_or_else(|a| (*a).clone()));
+            }
+        }
+        None
+    }
+
     /// Drives pending maps and returns the newest completed frame, if any.
     pub fn poll(&mut self, device: &wgpu::Device) -> Option<Arc<Vec<u8>>> {
         let _ = device.poll(wgpu::Maintain::Poll);

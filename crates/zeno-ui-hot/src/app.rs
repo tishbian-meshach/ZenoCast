@@ -129,6 +129,8 @@ pub struct ZenocastApp {
     pub settings_ui: crate::settings_window::SettingsUiState,
     /// egui's wgpu renderer (to re-register monitor textures when the canvas changes)
     pub render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// Time of the last keyboard nudge (for undo coalescing)
+    pub last_nudge: Option<Instant>,
     /// Last text pushed to each data-bound Text source
     pub text_binding_cache: HashMap<String, String>,
     /// Audio capture and mixing engine
@@ -308,6 +310,7 @@ impl ZenocastApp {
             audio: zeno_audio::AudioEngine::new(),
             audio_channels: HashMap::new(),
             text_binding_cache: HashMap::new(),
+            last_nudge: None,
             prefs: Default::default(),
             settings_ui: Default::default(),
             render_state: None,
@@ -416,6 +419,7 @@ impl ZenocastApp {
             audio: zeno_audio::AudioEngine::new_offline(),
             audio_channels: HashMap::new(),
             text_binding_cache: HashMap::new(),
+            last_nudge: None,
             prefs: Default::default(),
             settings_ui: Default::default(),
             render_state: None,
@@ -638,6 +642,10 @@ impl ZenocastApp {
 
     /// Renames an existing scene in project and compositor.
     pub fn rename_scene(&mut self, scene_id_str: &str, new_name: &str) {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return;
+        }
         if let Some(scene) = self
             .project
             .scenes
@@ -1522,19 +1530,49 @@ impl ZenocastApp {
     }
 
     /// Saves a screenshot of the preview monitor or a specific source to disk.
-    pub fn save_screenshot(&mut self, source_id: Option<&str>, _is_preview: bool) {
-        let name_prefix = source_id.unwrap_or("Screenshot");
-        let default_name = format!("{}.png", name_prefix);
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("PNG Image", &["png"])
-            .save_file()
-        {
-            self.source_warning_message = Some((
-                format!("Saved screenshot to {}", path.display()),
-                std::time::Instant::now(),
-            ));
-            tracing::info!("Screenshot saved to {:?}", path);
+    pub fn save_screenshot(&mut self, _source_id: Option<&str>, is_preview: bool) {
+        let (Some(device), Some(queue)) = (self.wgpu_device.clone(), self.wgpu_queue.clone())
+        else {
+            return;
+        };
+        let texture = self.compositor.read().as_ref().map(|c| {
+            if is_preview && self.studio_mode {
+                c.preview_texture().clone()
+            } else {
+                c.program_texture().clone()
+            }
+        });
+        let Some(texture) = texture else {
+            return;
+        };
+        let size = texture.size();
+        let Some(rgba) =
+            zeno_output::readback::FrameReadback::capture_blocking(&device, &queue, &texture)
+        else {
+            self.toasts.error("Could not capture the screenshot", None);
+            return;
+        };
+        let dir = crate::outputs::recording_dir(&self.project.settings);
+        let path = zeno_output::timestamped_recording_path(&dir, "png");
+        let mut img = image::RgbaImage::from_raw(size.width, size.height, rgba);
+        if let Some(img) = img.as_mut() {
+            // Program output is opaque on air; store it that way.
+            for px in img.pixels_mut() {
+                px.0[3] = 255;
+            }
+        }
+        let result = std::fs::create_dir_all(&dir)
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                img.ok_or_else(|| "frame size mismatch".to_string())?
+                    .save(&path)
+                    .map_err(|e| e.to_string())
+            });
+        match result {
+            Ok(()) => self
+                .toasts
+                .success("Screenshot saved", Some(path.display().to_string())),
+            Err(e) => self.toasts.error("Could not save the screenshot", Some(e)),
         }
     }
 
@@ -1635,9 +1673,15 @@ impl ZenocastApp {
 
     /// Adds a new scene to project and compositor.
     pub fn add_new_scene(&mut self) {
-        let count = self.project.scenes.len() + 1;
-        let id = format!("scene_{}", count);
-        let name = format!("Scene {}", count);
+        let id = format!("scene_{}", uuid::Uuid::new_v4().simple());
+        let mut n = self.project.scenes.len() + 1;
+        let name = loop {
+            let candidate = format!("Scene {n}");
+            if !self.project.scenes.iter().any(|s| s.name == candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
         self.project.scenes.push(SceneDefinition {
             id: id.clone(),
             name: name.clone(),
@@ -1971,11 +2015,36 @@ impl ZenocastApp {
 
     /// Saves a snapshot of current project for Live Studio undo.
     pub fn studio_snapshot_for_undo(&mut self) {
-        self.studio_undo_stack.push(self.project.clone());
+        self.push_undo_snapshot(self.project.clone());
+    }
+
+    /// Records a project state taken *before* an edit.
+    pub fn push_undo_snapshot(&mut self, before: Project) {
+        self.studio_undo_stack.push(before);
         if self.studio_undo_stack.len() > 50 {
             self.studio_undo_stack.remove(0);
         }
         self.studio_redo_stack.clear();
+    }
+
+    /// Swaps in an undo/redo state while keeping settings (which are not part of undo).
+    fn restore_project_state(&mut self, mut state: Project) -> Project {
+        state.settings = self.project.settings.clone();
+        state.live_data = self.project.live_data.clone();
+        let current = std::mem::replace(&mut self.project, state);
+        if let Some(sel) = &self.selected_source_id {
+            if !self
+                .project
+                .scenes
+                .iter()
+                .flat_map(|s| &s.sources)
+                .any(|s| &s.id == sel)
+            {
+                self.selected_source_id = None;
+            }
+        }
+        self.reconcile_live_graph();
+        current
     }
 
     /// Returns human-readable accelerator shortcut text for an action.
@@ -1990,42 +2059,16 @@ impl ZenocastApp {
     /// Undoes the last Live Studio modification.
     pub fn studio_undo(&mut self) {
         if let Some(prev) = self.studio_undo_stack.pop() {
-            self.studio_redo_stack.push(self.project.clone());
-            self.project = prev;
-            if let Some(sc_id) = self.project.preview_scene_id.clone() {
-                self.sync_scene_sources_order_to_compositor(&sc_id);
-                for src in self.project.preview_sources() {
-                    self.sync_source_transform_to_compositor(
-                        &src.id,
-                        src.x,
-                        src.y,
-                        src.width,
-                        src.height,
-                        src.rotation,
-                    );
-                }
-            }
+            let current = self.restore_project_state(prev);
+            self.studio_redo_stack.push(current);
         }
     }
 
     /// Redoes the last undone Live Studio modification.
     pub fn studio_redo(&mut self) {
         if let Some(next) = self.studio_redo_stack.pop() {
-            self.studio_undo_stack.push(self.project.clone());
-            self.project = next;
-            if let Some(sc_id) = self.project.preview_scene_id.clone() {
-                self.sync_scene_sources_order_to_compositor(&sc_id);
-                for src in self.project.preview_sources() {
-                    self.sync_source_transform_to_compositor(
-                        &src.id,
-                        src.x,
-                        src.y,
-                        src.width,
-                        src.height,
-                        src.rotation,
-                    );
-                }
-            }
+            let current = self.restore_project_state(next);
+            self.studio_undo_stack.push(current);
         }
     }
 
@@ -2091,6 +2134,14 @@ impl ZenocastApp {
                 }
             }
         } else {
+            // Consecutive arrow-key nudges collapse into one undo step.
+            if self
+                .last_nudge
+                .is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(800))
+            {
+                self.studio_snapshot_for_undo();
+            }
+            self.last_nudge = Some(Instant::now());
             let Some(sources) = self.project.preview_working_sources_mut() else {
                 return;
             };
@@ -2181,11 +2232,11 @@ impl ZenocastApp {
                     self.toggle_recording();
                 }
             }
-            ActionId::PauseRecording => {}
-            ActionId::ToggleReplayBuffer | ActionId::SaveReplayBuffer => {
-                info!("Replay buffer action triggered");
-            }
-            ActionId::TogglePreview => {}
+            // Not offered in the shortcut list (no backing feature yet).
+            ActionId::PauseRecording
+            | ActionId::ToggleReplayBuffer
+            | ActionId::SaveReplayBuffer
+            | ActionId::TogglePreview => {}
             ActionId::Cut => {
                 self.execute_cut();
             }
@@ -2198,7 +2249,7 @@ impl ZenocastApp {
             ActionId::PreviousScene => {
                 self.previous_scene();
             }
-            ActionId::ToggleStudioMode => {}
+            ActionId::ToggleStudioMode => self.toggle_studio_mode(),
             ActionId::Undo => {
                 if self.app_mode == AppMode::EditOverlay {
                     self.overlay_editor.undo();
@@ -2272,6 +2323,7 @@ impl ZenocastApp {
                     }
                 } else {
                     let mut changed = false;
+                    let before = self.project.clone();
                     let sc_id_opt = self.project.preview_scene_id.clone();
                     if let Some(sources) = self.project.preview_working_sources_mut() {
                         if let Some(ref sel) = self.selected_source_id {
@@ -2285,7 +2337,7 @@ impl ZenocastApp {
                         }
                     }
                     if changed {
-                        self.studio_snapshot_for_undo();
+                        self.push_undo_snapshot(before);
                         if let Some(sc_id) = sc_id_opt {
                             self.sync_scene_sources_order_to_compositor(&sc_id);
                         }
@@ -2309,6 +2361,7 @@ impl ZenocastApp {
                     }
                 } else {
                     let mut changed = false;
+                    let before = self.project.clone();
                     let sc_id_opt = self.project.preview_scene_id.clone();
                     if let Some(sources) = self.project.preview_working_sources_mut() {
                         if let Some(ref sel) = self.selected_source_id {
@@ -2321,7 +2374,7 @@ impl ZenocastApp {
                         }
                     }
                     if changed {
-                        self.studio_snapshot_for_undo();
+                        self.push_undo_snapshot(before);
                         if let Some(sc_id) = sc_id_opt {
                             self.sync_scene_sources_order_to_compositor(&sc_id);
                         }
@@ -2345,6 +2398,7 @@ impl ZenocastApp {
                     }
                 } else {
                     let mut changed = false;
+                    let before = self.project.clone();
                     let sc_id_opt = self.project.preview_scene_id.clone();
                     if let Some(sources) = self.project.preview_working_sources_mut() {
                         if let Some(ref sel) = self.selected_source_id {
@@ -2357,7 +2411,7 @@ impl ZenocastApp {
                         }
                     }
                     if changed {
-                        self.studio_snapshot_for_undo();
+                        self.push_undo_snapshot(before);
                         if let Some(sc_id) = sc_id_opt {
                             self.sync_scene_sources_order_to_compositor(&sc_id);
                         }
@@ -2381,6 +2435,7 @@ impl ZenocastApp {
                     }
                 } else {
                     let mut changed = false;
+                    let before = self.project.clone();
                     let sc_id_opt = self.project.preview_scene_id.clone();
                     if let Some(sources) = self.project.preview_working_sources_mut() {
                         if let Some(ref sel) = self.selected_source_id {
@@ -2394,7 +2449,7 @@ impl ZenocastApp {
                         }
                     }
                     if changed {
-                        self.studio_snapshot_for_undo();
+                        self.push_undo_snapshot(before);
                         if let Some(sc_id) = sc_id_opt {
                             self.sync_scene_sources_order_to_compositor(&sc_id);
                         }
@@ -3302,8 +3357,24 @@ impl ZenocastApp {
         self.draw_chrome_dialogs(ctx);
         self.toasts.show(ctx);
 
-        // Render First-Run Setup Wizard if open
-        self.wizard.ui(ctx, &mut self.project.settings);
+        // First-run setup wizard: route its results through the normal settings paths.
+        let video_before = self.project.settings.video.clone();
+        if self.wizard.ui(ctx, &mut self.project.settings) {
+            let v = self.project.settings.video.clone();
+            self.project.settings.video = video_before;
+            if (v.output_width, v.output_height, v.fps)
+                != (
+                    self.project.settings.video.output_width,
+                    self.project.settings.video.output_height,
+                    self.project.settings.video.fps,
+                )
+            {
+                self.apply_canvas_settings(v.output_width, v.output_height, v.fps);
+            }
+            self.prefs.stream_key = self.project.settings.output.stream_key.clone();
+            self.prefs.save();
+            self.toasts.success("Setup applied", None);
+        }
     }
 
     /// Renders the complete OBS-parity Hotkeys settings panel.

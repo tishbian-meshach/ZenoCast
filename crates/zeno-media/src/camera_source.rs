@@ -326,4 +326,3 @@ impl CameraCaptureSource {
         self.offline_rendered = true;
     }
 }
-

@@ -385,6 +385,10 @@ impl ZenocastApp {
                 self.request_save_project_as();
             }
             ui.separator();
+            if ui.button("Save Program Screenshot").clicked() {
+                ui.close_menu();
+                self.save_screenshot(None, false);
+            }
             if ui.button("Show Recordings Folder").clicked() {
                 ui.close_menu();
                 let dir = crate::outputs::recording_dir(&self.project.settings);

@@ -13,10 +13,6 @@ Complete keyboard shortcut reference for Zenocast Studio, modeled on OBS Studio 
 | Stop Streaming | *(unbound by default)* | ✓ | Halts live broadcast stream cleanly. |
 | Start Recording | *(unbound by default)* | ✓ | Begins recording master program output to disk. |
 | Stop Recording | *(unbound by default)* | ✓ | Stops active recording and remuxes output if enabled. |
-| Pause Recording | *(unbound by default)* | ✓ | Pauses active recording without closing the file. |
-| Start/Stop Replay Buffer | *(unbound by default)* | ✓ | Toggles circular instant replay recording buffer. |
-| Save Replay Buffer | *(unbound by default)* | ✓ | Saves buffered replay frames to an MP4/MKV clip. |
-| Enable/Disable Preview | *(unbound by default)* | ✓ | Toggles Studio Mode Preview display. |
 
 ## 2. Scene and Transition Control
 
@@ -60,8 +56,6 @@ Complete keyboard shortcut reference for Zenocast Studio, modeled on OBS Studio 
 | Add Camera Layer | `Shift+C` | — | Inserts 2.5D perspective camera layer. |
 | Add Particles Layer | `Shift+P` | — | Inserts GPU particle emitter layer. |
 | Delete selected layer | `Delete` | — | Deletes selected layer from timeline and canvas. |
-| Group selected layers | `Ctrl+G` | — | Groups selected layers into a container group. |
-| Ungroup | `Ctrl+Shift+G` | — | Unwraps group contents back to parent composition. |
 | Add Keyframe on selected property | `Alt+K` | — | Inserts an animated keyframe at current playhead time. |
 | Delete Keyframe at playhead | `Alt+Shift+K` | — | Removes keyframe at playhead for selected property. |
 | Play/Pause (timeline) | `Space` | — | Toggles playback animation loop. |
@@ -73,16 +67,11 @@ Complete keyboard shortcut reference for Zenocast Studio, modeled on OBS Studio 
 | Set In-point / Loop-start marker at playhead | `I` | — | Sets lifecycle intro/loop start boundary at playhead. |
 | Set Loop-end / Out-start marker at playhead | `O` | — | Sets lifecycle loop end/out start boundary at playhead. |
 | Add generic Marker at playhead | `M` | — | Places a named cue point on the time ruler. |
-| Zoom timeline in | `=` | — | Increases timeline pixel zoom resolution. |
-| Zoom timeline out | `-` | — | Decreases timeline pixel zoom resolution. |
-| Fit timeline to window | `Shift+F` | — | Scales timeline zoom to fit composition duration. |
 | Zoom canvas in | `Ctrl+=` | — | Zooms in canvas viewport center. |
 | Zoom canvas out | `Ctrl+-` | — | Zooms out canvas viewport center. |
 | Reset canvas zoom to 100% | `Ctrl+0` | — | Resets canvas zoom factor to 1.0 (100%). |
 | Fit canvas to window | `Shift+1` | — | Centers and scales composition to fit viewport. |
 | Toggle Dope Sheet / Curve Editor view | `Shift+F3` | — | Switches between Dope Sheet and Bezier Curve Editor. |
-| Switch to Move/Select tool | `V` | — | Activates selection and transform gizmo tool. |
-| Switch to Pan (hand) tool | `H` | — | Activates canvas hand pan tool. |
 
 ## 5. Window, Panels, and Modes
 
