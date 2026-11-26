@@ -1,5 +1,7 @@
 //! Windows screen and window frame capture routines with cursor overlay and DIB extraction.
 
+use crate::types::CapturedFrame;
+
 use std::mem::zeroed;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -36,17 +38,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[link(name = "user32")]
 extern "system" {
     fn PrintWindow(hwnd: HWND, hdc_blt: HDC, n_flags: u32) -> BOOL;
-}
-
-/// A captured video frame with dimensions, pixel memory, timestamp, and sequence counter.
-#[derive(Debug, Clone)]
-pub struct CapturedFrame {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Arc<Vec<u8>>,
-    pub timestamp_seconds: f64,
-    pub sequence: u64,
-    pub is_bgra: bool,
 }
 
 /// Windows Graphics Capture (WGC) hardware-accelerated session for a specific HWND or HMONITOR.

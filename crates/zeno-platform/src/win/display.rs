@@ -1,23 +1,12 @@
 //! Windows monitor and display enumeration.
 
+use crate::types::DisplayInfo;
+
 use std::mem::zeroed;
 use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
-
-/// Information about a detected physical monitor/display.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DisplayInfo {
-    /// Native monitor handle identifier.
-    pub hmonitor: isize,
-    /// Friendly system device name (e.g. "\\\\.\\DISPLAY1").
-    pub name: String,
-    /// Monitor pixel bounds (x, y, width, height).
-    pub bounds: (i32, i32, u32, u32),
-    /// Whether this is the primary system monitor.
-    pub is_primary: bool,
-}
 
 /// Enumerates all currently connected and active physical monitors.
 pub fn enumerate_displays() -> Vec<DisplayInfo> {

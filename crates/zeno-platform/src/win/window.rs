@@ -1,26 +1,13 @@
 //! Windows desktop top-level window enumeration for capture targeting.
 
+use crate::types::WindowInfo;
+
 use std::mem::zeroed;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
     IsWindowVisible,
 };
-
-/// Information about an active top-level desktop window.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WindowInfo {
-    /// Native window handle identifier (HWND as isize).
-    pub hwnd: isize,
-    /// Window title bar text.
-    pub title: String,
-    /// Window class name (e.g. "Chrome_WidgetWin_1", "Notepad").
-    pub class_name: String,
-    /// Pixel position and size (x, y, width, height).
-    pub bounds: (i32, i32, u32, u32),
-    /// Whether the window is currently minimized.
-    pub is_minimized: bool,
-}
 
 /// Enumerates all currently visible, capturable top-level desktop application windows.
 pub fn enumerate_windows() -> Vec<WindowInfo> {

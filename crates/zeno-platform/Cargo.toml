@@ -10,6 +10,8 @@ description = "Platform-specific Windows API integrations, COM wrappers, and uns
 zeno-core = { path = "../zeno-core" }
 parking_lot = { workspace = true }
 tracing = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Foundation",
     "Win32_Foundation",

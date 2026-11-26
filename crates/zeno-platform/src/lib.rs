@@ -1,21 +1,35 @@
 //! # zeno-platform
 //!
-//! Windows platform abstractions, COM wrappers, and isolated unsafe FFI logic.
+//! Platform abstractions, COM wrappers, and isolated unsafe FFI logic.
 //!
 //! In accordance with the project rules, `unsafe` is strictly quarantined to this crate
 //! and direct FFI interfaces. Every unsafe block includes a dedicated `// SAFETY:` rationale.
+//!
+//! The native backend targets Windows 10/11. Other hosts get a portable fallback so the rest
+//! of the studio (editor, compositor, data layer, control API) builds and runs everywhere.
 
-pub mod camera;
-pub mod capture;
 pub mod credentials;
-pub mod display;
-pub mod window;
+pub mod types;
 
-pub use camera::{
-    enumerate_camera_devices, nv12_to_bgra, yuy2_to_bgra, CameraDeviceInfo, CameraFormat,
-    MfCameraSession,
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win as backend;
+
+#[cfg(not(windows))]
+mod fallback;
+#[cfg(not(windows))]
+use fallback as backend;
+
+pub use backend::{
+    capture_display_raw, capture_window_raw, enumerate_camera_devices, enumerate_displays,
+    enumerate_windows, MfCameraSession, WgcCaptureSession,
 };
-pub use capture::{capture_display_raw, capture_window_raw, CapturedFrame, WgcCaptureSession};
 pub use credentials::PlatformCredentialManager;
-pub use display::{enumerate_displays, DisplayInfo};
-pub use window::{enumerate_windows, WindowInfo};
+pub use types::{
+    nv12_to_bgra, yuy2_to_bgra, CameraDeviceInfo, CameraFormat, CapturedFrame, DisplayInfo,
+    WindowInfo,
+};
+
+/// `true` when OS-level screen, window and camera capture is available on this build.
+pub const NATIVE_CAPTURE: bool = cfg!(windows);
