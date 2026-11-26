@@ -3,8 +3,8 @@
 use crate::error::SourceError;
 use crate::source::{Source, SourceKind, SourceProperties, VideoFrame};
 use crate::texture_buffer::DoubleBufferedTexture;
-use wgpu::{Device, Queue};
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use wgpu::{Device, Queue};
 use zeno_core::SourceId;
 
 /// Formatted text rendering source.
@@ -107,7 +107,9 @@ impl TextSource {
         let (widths, line_h, _) = measure(px);
         let widest = widths.iter().copied().fold(0.0_f32, f32::max);
         let total_h = line_h * lines.len() as f32;
-        let fit = (avail_w / widest.max(1.0)).min(avail_h / total_h.max(1.0)).min(1.0);
+        let fit = (avail_w / widest.max(1.0))
+            .min(avail_h / total_h.max(1.0))
+            .min(1.0);
         if fit < 1.0 {
             px *= fit;
         }
@@ -339,7 +341,6 @@ impl Source for TextSource {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,10 +376,13 @@ mod tests {
         let (_, min_x, max_x) = coverage(&t);
         assert!(min_x > 0 && max_x < 299, "text must stay inside the box");
 
-        let mut left = TextSource::new("t", "Hi", 40.0, [1.0; 4], 400, 80)
-            .with_align(TextAlign::Left);
+        let mut left =
+            TextSource::new("t", "Hi", 40.0, [1.0; 4], 400, 80).with_align(TextAlign::Left);
         left.rasterize_text();
         let (_, lx, _) = coverage(&left);
-        assert!(lx < 40, "left-aligned text starts near the left edge ({lx})");
+        assert!(
+            lx < 40,
+            "left-aligned text starts near the left edge ({lx})"
+        );
     }
 }

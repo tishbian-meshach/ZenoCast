@@ -5,21 +5,24 @@
 
 pub mod app;
 pub mod button;
+pub mod chrome;
 pub mod data_panel;
 pub mod dock;
 pub mod editor;
 pub mod filter_dialog;
 pub mod hotkey_registry;
-pub mod live_graph;
 pub mod icon;
 pub mod import_dialog;
+pub mod live_graph;
 pub mod log_viewer;
 pub mod outputs;
 pub mod overlay_control;
 pub mod performance_hud;
 pub mod preferences;
 pub mod project;
+pub mod remote;
 pub mod settings;
+pub mod settings_window;
 pub mod source_dialog;
 pub mod spreadsheet_panel;
 pub mod theme;
@@ -69,7 +72,7 @@ pub fn draw_frame(ctx: &egui::Context, state: &mut AppState) {
     state.draw_ui(ctx);
 }
 pub use button::{Button, ButtonVariant};
-pub use data_panel::{ui_esports_data_panel, DataPanelState};
+pub use data_panel::DataPanelState;
 pub use dock::{create_default_live_layout, StudioTab, StudioTabViewer};
 pub use editor::OverlayEditor;
 pub use icon::{

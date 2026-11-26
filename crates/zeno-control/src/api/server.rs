@@ -1,7 +1,10 @@
-//! High-performance, zero-dependency HTTP and WebSocket remote control server (`127.0.0.1:4466`).
+//! Dependency-free HTTP + WebSocket remote control server (default `127.0.0.1:4466`).
 //!
-//! Provides REST endpoints for live scoring, scene switching, overlay triggers,
-//! streaming/recording state toggles, and live WebSocket push events for Stream Deck / Bitfocus Companion.
+//! The server never mutates studio state directly. Requests that change something are
+//! validated and queued as [`ControlCommand`]s, which the studio drains once per frame and
+//! executes through the same code paths as the UI. The studio publishes its real state
+//! (active scene, scene list, streaming/recording) back into [`ControlState`] so status
+//! endpoints and WebSocket events always reflect what is actually on air.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -10,61 +13,111 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde_json::json;
 use tracing::{debug, info, warn};
 use zeno_data::{DataStore, DataValue};
 
 use crate::api::websocket::{compute_accept_key, encode_text_frame};
 
-/// Shared state exposed through the control server.
+/// Maximum accepted request size (headers + body).
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+
+/// A studio action requested through the API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlCommand {
+    /// Switch the program to the named scene (uses the active transition).
+    SwitchScene(String),
+    /// Cut preview to program.
+    Cut,
+    /// Run the active transition from preview to program.
+    Auto,
+    StartStream,
+    StopStream,
+    StartRecord,
+    StopRecord,
+    /// Overlay lifecycle trigger (`play_in`, `play_out`, `toggle`…).
+    OverlayTrigger {
+        overlay_id: String,
+        action: String,
+    },
+}
+
+/// Shared state between the server threads and the studio.
 #[derive(Clone)]
 pub struct ControlState {
+    /// Live data store (scoreboards, rosters…), shared with the studio and its overlays.
     pub store: Arc<DataStore>,
+    /// Name of the scene on program (published by the studio).
     pub current_scene: Arc<RwLock<String>>,
+    /// Scene names in project order (published by the studio).
     pub available_scenes: Arc<RwLock<Vec<String>>>,
+    /// Streaming state (published by the studio).
     pub is_streaming: Arc<AtomicBool>,
+    /// Recording state (published by the studio).
     pub is_recording: Arc<AtomicBool>,
+    /// Optional bearer token required on every request.
     pub auth_token: Option<String>,
-    pub overlay_triggers: Arc<RwLock<Vec<(String, String)>>>,
+    /// Commands waiting for the studio to execute them.
+    pub commands: Arc<Mutex<Vec<ControlCommand>>>,
+    /// Connected WebSocket clients.
     pub ws_clients: Arc<RwLock<Vec<TcpStream>>>,
 }
 
 impl ControlState {
-    /// Creates a new control state backed by the given data store.
+    /// Creates a control state backed by the given data store.
     pub fn new(store: Arc<DataStore>) -> Self {
         Self {
             store,
-            current_scene: Arc::new(RwLock::new("Live Match".to_string())),
-            available_scenes: Arc::new(RwLock::new(vec![
-                "Starting Soon".to_string(),
-                "Live Match".to_string(),
-                "Caster Desk".to_string(),
-                "Break".to_string(),
-                "Ending".to_string(),
-            ])),
+            current_scene: Arc::new(RwLock::new(String::new())),
+            available_scenes: Arc::new(RwLock::new(Vec::new())),
             is_streaming: Arc::new(AtomicBool::new(false)),
             is_recording: Arc::new(AtomicBool::new(false)),
             auth_token: None,
-            overlay_triggers: Arc::new(RwLock::new(Vec::new())),
+            commands: Arc::new(Mutex::new(Vec::new())),
             ws_clients: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
-    /// Configures optional bearer token authentication.
+    /// Requires `Authorization: Bearer <token>` (or `?token=`) on every request.
+    /// An empty token disables authentication.
     pub fn with_auth_token(mut self, token: impl Into<String>) -> Self {
-        self.auth_token = Some(token.into());
+        let token = token.into();
+        self.auth_token = (!token.trim().is_empty()).then_some(token);
         self
     }
 
-    /// Broadcasts a JSON event to all connected WebSocket clients.
-    pub fn broadcast_ws(&self, event_name: &str, data: serde_json::Value) {
-        let msg = json!({
-            "event": event_name,
-            "data": data,
-        })
-        .to_string();
+    /// Queues a command for the studio.
+    pub fn push_command(&self, cmd: ControlCommand) {
+        self.commands.lock().push(cmd);
+    }
 
+    /// Takes all queued commands (called by the studio once per frame).
+    pub fn drain_commands(&self) -> Vec<ControlCommand> {
+        std::mem::take(&mut *self.commands.lock())
+    }
+
+    /// Publishes the studio's real state, emitting WebSocket events for anything that changed.
+    pub fn publish(&self, scene: &str, scenes: Vec<String>, streaming: bool, recording: bool) {
+        if *self.current_scene.read() != scene {
+            *self.current_scene.write() = scene.to_string();
+            self.broadcast_ws("scene_change", json!({ "scene": scene }));
+        }
+        if *self.available_scenes.read() != scenes {
+            *self.available_scenes.write() = scenes.clone();
+            self.broadcast_ws("scenes_changed", json!({ "scenes": scenes }));
+        }
+        if self.is_streaming.swap(streaming, Ordering::Relaxed) != streaming {
+            self.broadcast_ws("stream_status", json!({ "streaming": streaming }));
+        }
+        if self.is_recording.swap(recording, Ordering::Relaxed) != recording {
+            self.broadcast_ws("record_status", json!({ "recording": recording }));
+        }
+    }
+
+    /// Broadcasts a JSON event to all connected WebSocket clients, dropping dead ones.
+    pub fn broadcast_ws(&self, event_name: &str, data: serde_json::Value) {
+        let msg = json!({ "event": event_name, "data": data }).to_string();
         let frame = encode_text_frame(&msg);
         let mut clients = self.ws_clients.write();
         clients.retain_mut(|stream| stream.write_all(&frame).is_ok());
@@ -80,7 +133,7 @@ pub struct ControlServer {
 }
 
 impl ControlServer {
-    /// Binds and starts the control server on the requested address (e.g. `127.0.0.1:4466` or `127.0.0.1:0`).
+    /// Binds and starts the server (e.g. `127.0.0.1:4466`, or `127.0.0.1:0` for any port).
     pub fn bind(addr: &str, state: ControlState) -> Result<Self, std::io::Error> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
@@ -89,29 +142,32 @@ impl ControlServer {
 
         let shutdown_clone = shutdown.clone();
         let state_clone = state.clone();
-
-        let thread_handle = thread::spawn(move || {
-            info!("Control server listening on {}", local_addr);
-            while !shutdown_clone.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, client_addr)) => {
-                        debug!("Control connection from {}", client_addr);
-                        let s_state = state_clone.clone();
-                        thread::spawn(move || {
-                            handle_connection(stream, s_state);
-                        });
+        let thread_handle =
+            thread::Builder::new()
+                .name("zc-control-api".into())
+                .spawn(move || {
+                    info!("Control server listening on {}", local_addr);
+                    while !shutdown_clone.load(Ordering::Relaxed) {
+                        match listener.accept() {
+                            Ok((stream, client_addr)) => {
+                                debug!("Control connection from {}", client_addr);
+                                let _ = stream.set_nonblocking(false);
+                                let s_state = state_clone.clone();
+                                let _ = thread::Builder::new()
+                                    .name("zc-control-conn".into())
+                                    .spawn(move || handle_connection(stream, s_state));
+                            }
+                            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                            Err(e) => {
+                                warn!("Control accept error: {}", e);
+                                thread::sleep(Duration::from_millis(50));
+                            }
+                        }
                     }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(e) => {
-                        warn!("Control accept error: {}", e);
-                        thread::sleep(Duration::from_millis(50));
-                    }
-                }
-            }
-            info!("Control server stopped");
-        });
+                    info!("Control server stopped");
+                })?;
 
         Ok(Self {
             local_addr,
@@ -121,12 +177,12 @@ impl ControlServer {
         })
     }
 
-    /// Returns the local bound socket address.
+    /// Returns the bound socket address.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
     }
 
-    /// Returns a reference to the shared control state.
+    /// Returns the shared control state.
     pub fn state(&self) -> &ControlState {
         &self.state
     }
@@ -137,6 +193,9 @@ impl ControlServer {
         if let Some(handle) = self.thread_handle.take() {
             let _ = handle.join();
         }
+        for client in self.state.ws_clients.write().drain(..) {
+            let _ = client.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -146,272 +205,299 @@ impl Drop for ControlServer {
     }
 }
 
-/// Handles a single incoming HTTP / WebSocket connection.
-fn handle_connection(mut stream: TcpStream, state: ControlState) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut buffer = [0u8; 8192];
+/// A parsed HTTP request.
+struct Request {
+    method: String,
+    path: String,
+    query: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
 
-    let bytes_read = match stream.read(&mut buffer) {
-        Ok(n) if n > 0 => n,
-        _ => return,
-    };
-
-    let request_str = String::from_utf8_lossy(&buffer[..bytes_read]);
-    let mut lines = request_str.lines();
-    let request_line = match lines.next() {
-        Some(l) => l,
-        None => return,
-    };
-
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let uri = parts.next().unwrap_or("");
-
-    // Collect headers
-    let mut ws_key = None;
-    let mut auth_header = None;
-
-    for line in lines.by_ref() {
-        if line.is_empty() || line == "\r" {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            let k_trim = k.trim().to_lowercase();
-            let v_trim = v.trim();
-            if k_trim == "sec-websocket-key" {
-                ws_key = Some(v_trim.to_string());
-            } else if k_trim == "authorization" {
-                auth_header = Some(v_trim.to_string());
-            }
-        }
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 
-    // Check optional bearer token authentication
-    if let Some(expected_token) = &state.auth_token {
-        let mut authenticated = false;
-        if let Some(auth_val) = auth_header {
-            if auth_val.strip_prefix("Bearer ").map(|t| t.trim()) == Some(expected_token) {
-                authenticated = true;
-            }
-        }
-        if !authenticated && uri.contains(&format!("token={}", expected_token)) {
-            authenticated = true;
-        }
+    fn query_param(&self, name: &str) -> Option<String> {
+        self.query.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            (k == name).then(|| percent_decode(v))
+        })
+    }
 
-        if !authenticated {
-            let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 35\r\n\r\n{\"error\":\"Unauthorized: invalid token\"}";
-            let _ = stream.write_all(resp.as_bytes());
+    fn json(&self) -> Option<serde_json::Value> {
+        if self.body.trim().is_empty() {
+            Some(json!({}))
+        } else {
+            serde_json::from_str(&self.body).ok()
+        }
+    }
+}
+
+/// Reads one request, waiting for the full body announced by `Content-Length`.
+fn read_request(stream: &mut TcpStream) -> Option<Request> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() > MAX_REQUEST_BYTES {
+            return None;
+        }
+    };
+
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let mut lines = head.lines();
+    let mut parts = lines.next()?.split_whitespace();
+    let method = parts.next()?.to_string();
+    let uri = parts.next()?.to_string();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+
+    let content_length = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(MAX_REQUEST_BYTES);
+    while buf.len() < header_end + content_length {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let body_end = (header_end + content_length).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[header_end..body_end]).into_owned();
+
+    let (path, query) = match uri.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (uri.clone(), String::new()),
+    };
+    Some(Request {
+        method,
+        path,
+        query,
+        headers,
+        body,
+    })
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+                out.push(b'%');
+            }
+            b'+' => out.push(b' '),
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Handles a single HTTP request or WebSocket upgrade.
+fn handle_connection(mut stream: TcpStream, state: ControlState) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let Some(req) = read_request(&mut stream) else {
+        return;
+    };
+
+    if req.method == "OPTIONS" {
+        let _ = stream.write_all(
+            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\
+              Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+              Access-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\n\r\n",
+        );
+        return;
+    }
+
+    if let Some(expected) = &state.auth_token {
+        let bearer = req
+            .header("authorization")
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim);
+        let ok = bearer == Some(expected.as_str())
+            || req.query_param("token").as_deref() == Some(expected.as_str());
+        if !ok {
+            send_json_response(&mut stream, 401, &json!({ "error": "Unauthorized" }));
             return;
         }
     }
 
-    // Handle WebSocket upgrade
-    if let Some(key) = ws_key {
-        let accept = compute_accept_key(&key);
-        let handshake_response = format!(
+    if let Some(key) = req.header("sec-websocket-key") {
+        let handshake = format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-            accept
+            compute_accept_key(key)
         );
-        if stream.write_all(handshake_response.as_bytes()).is_ok() {
+        if stream.write_all(handshake.as_bytes()).is_ok() {
             let _ = stream.set_read_timeout(None);
-            let _ = stream.set_nonblocking(true);
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
             state.ws_clients.write().push(stream);
         }
         return;
     }
 
-    // Extract body
-    let body_str = if let Some(body_start) = request_str.find("\r\n\r\n") {
-        &request_str[body_start + 4..]
-    } else {
-        ""
-    };
+    // `/api/v1/...` is canonical; the unprefixed form is accepted for older clients.
+    let route = req
+        .path
+        .strip_prefix("/api/v1")
+        .unwrap_or(&req.path)
+        .trim_end_matches('/')
+        .to_string();
 
-    // Clean URI path (strip query string)
-    let path = uri.split('?').next().unwrap_or(uri);
+    let (status, body) = route_request(&req, &route, &state);
+    send_json_response(&mut stream, status, &body);
+}
 
-    // Route matching
-    match (method, path) {
-        ("GET", "/status") | ("GET", "/api/v1/status") => {
-            let status_json = json!({
+fn route_request(req: &Request, route: &str, state: &ControlState) -> (u16, serde_json::Value) {
+    let bad = |msg: &str| (400, json!({ "error": msg }));
+    match (req.method.as_str(), route) {
+        ("GET", "/status") => (
+            200,
+            json!({
                 "status": "ok",
-                "version": "0.1.0",
+                "version": env!("CARGO_PKG_VERSION"),
                 "current_scene": *state.current_scene.read(),
                 "is_streaming": state.is_streaming.load(Ordering::Relaxed),
                 "is_recording": state.is_recording.load(Ordering::Relaxed),
                 "store_keys": state.store.len(),
-            });
-            send_json_response(&mut stream, 200, &status_json);
-        }
+            }),
+        ),
 
-        ("GET", "/scenes") | ("GET", "/api/v1/scenes") => {
-            let scenes_json = json!({
+        ("GET", "/scenes") => (
+            200,
+            json!({
                 "scenes": *state.available_scenes.read(),
                 "active_scene": *state.current_scene.read(),
-            });
-            send_json_response(&mut stream, 200, &scenes_json);
-        }
+            }),
+        ),
 
-        ("POST", "/scene/switch") | ("POST", "/api/v1/scene/switch") => {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body_str) {
-                if let Some(scene_name) = parsed.get("scene_name").and_then(|s| s.as_str()) {
-                    *state.current_scene.write() = scene_name.to_string();
-                    state.broadcast_ws("scene_change", json!({ "scene": scene_name }));
-                    send_json_response(
-                        &mut stream,
-                        200,
-                        &json!({ "status": "ok", "scene": scene_name }),
-                    );
-                    return;
-                }
-            }
-            send_json_response(
-                &mut stream,
-                400,
-                &json!({ "error": "Missing 'scene_name' parameter" }),
-            );
-        }
-
-        ("POST", "/data/set") | ("POST", "/api/v1/data/set") => {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body_str) {
-                if let (Some(data_path), Some(raw_val)) = (
-                    parsed.get("path").and_then(|p| p.as_str()),
-                    parsed.get("value"),
-                ) {
-                    let dval = DataValue::from_json(raw_val);
-                    state.store.set(data_path, dval.clone());
-                    state.broadcast_ws(
-                        "data_change",
-                        json!({ "path": data_path, "value": raw_val }),
-                    );
-                    send_json_response(
-                        &mut stream,
-                        200,
-                        &json!({ "status": "ok", "path": data_path, "value": raw_val }),
-                    );
-                    return;
-                }
-            }
-            send_json_response(
-                &mut stream,
-                400,
-                &json!({ "error": "Invalid body. Expected {'path', 'value'}" }),
-            );
-        }
-
-        ("GET", "/data/get") | ("GET", "/api/v1/data/get") => {
-            let mut requested_path = None;
-            if let Some(query) = uri.split('?').nth(1) {
-                for pair in query.split('&') {
-                    if let Some((k, v)) = pair.split_once('=') {
-                        if k == "path" {
-                            requested_path = Some(v);
-                        }
-                    }
-                }
-            }
-
-            if let Some(p) = requested_path {
-                if let Some(val) = state.store.get(p) {
-                    send_json_response(
-                        &mut stream,
-                        200,
-                        &json!({ "status": "ok", "path": p, "value": val.to_json() }),
-                    );
-                } else {
-                    send_json_response(
-                        &mut stream,
-                        404,
-                        &json!({ "error": "Key not found", "path": p }),
-                    );
-                }
-            } else {
-                send_json_response(
-                    &mut stream,
-                    400,
-                    &json!({ "error": "Missing 'path' query parameter" }),
+        ("POST", "/scene/switch") => {
+            let Some(name) = req.json().and_then(|v| {
+                v.get("scene_name")
+                    .and_then(|s| s.as_str())
+                    .map(String::from)
+            }) else {
+                return bad("Expected JSON body {\"scene_name\": \"…\"}");
+            };
+            let known = state.available_scenes.read().clone();
+            if !known.is_empty() && !known.iter().any(|s| s == &name) {
+                return (
+                    404,
+                    json!({ "error": "Unknown scene", "scene": name, "scenes": known }),
                 );
             }
+            state.push_command(ControlCommand::SwitchScene(name.clone()));
+            (200, json!({ "status": "queued", "scene": name }))
         }
 
-        ("POST", "/overlay/trigger") | ("POST", "/api/v1/overlay/trigger") => {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body_str) {
-                if let (Some(id), Some(action)) = (
-                    parsed.get("overlay_id").and_then(|s| s.as_str()),
-                    parsed.get("action").and_then(|s| s.as_str()),
-                ) {
-                    state
-                        .overlay_triggers
-                        .write()
-                        .push((id.to_string(), action.to_string()));
+        ("POST", "/transition") => {
+            let kind = req
+                .json()
+                .and_then(|v| v.get("type").and_then(|s| s.as_str()).map(String::from))
+                .unwrap_or_else(|| "auto".into());
+            let cmd = match kind.as_str() {
+                "cut" => ControlCommand::Cut,
+                "auto" => ControlCommand::Auto,
+                _ => return bad("type must be \"cut\" or \"auto\""),
+            };
+            state.push_command(cmd);
+            (200, json!({ "status": "queued", "type": kind }))
+        }
+
+        ("POST", "/stream/start") => queue(state, ControlCommand::StartStream),
+        ("POST", "/stream/stop") => queue(state, ControlCommand::StopStream),
+        ("POST", "/record/start") => queue(state, ControlCommand::StartRecord),
+        ("POST", "/record/stop") => queue(state, ControlCommand::StopRecord),
+
+        ("POST", "/data/set") => {
+            let parsed = req.json();
+            let path = parsed
+                .as_ref()
+                .and_then(|v| v.get("path").and_then(|p| p.as_str()));
+            let value = parsed.as_ref().and_then(|v| v.get("value"));
+            match (path, value) {
+                (Some(path), Some(value)) => {
+                    state.store.set(path, DataValue::from_json(value));
+                    state.broadcast_ws("data_change", json!({ "path": path, "value": value }));
+                    (200, json!({ "status": "ok", "path": path, "value": value }))
+                }
+                _ => bad("Expected JSON body {\"path\": \"…\", \"value\": …}"),
+            }
+        }
+
+        ("GET", "/data/get") => match req.query_param("path") {
+            Some(p) => match state.store.get(&p) {
+                Some(val) => (
+                    200,
+                    json!({ "status": "ok", "path": p, "value": val.to_json() }),
+                ),
+                None => (404, json!({ "error": "Key not found", "path": p })),
+            },
+            None => bad("Missing 'path' query parameter"),
+        },
+
+        ("POST", "/overlay/trigger") => {
+            let parsed = req.json();
+            let id = parsed
+                .as_ref()
+                .and_then(|v| v.get("overlay_id").and_then(|s| s.as_str()));
+            let action = parsed
+                .as_ref()
+                .and_then(|v| v.get("action").and_then(|s| s.as_str()));
+            match (id, action) {
+                (Some(id), Some(action)) => {
+                    state.push_command(ControlCommand::OverlayTrigger {
+                        overlay_id: id.to_string(),
+                        action: action.to_string(),
+                    });
                     state.broadcast_ws(
                         "overlay_trigger",
                         json!({ "overlay_id": id, "action": action }),
                     );
-                    send_json_response(
-                        &mut stream,
+                    (
                         200,
-                        &json!({ "status": "ok", "overlay_id": id, "action": action }),
-                    );
-                    return;
+                        json!({ "status": "queued", "overlay_id": id, "action": action }),
+                    )
                 }
+                _ => bad("Expected JSON body {\"overlay_id\": \"…\", \"action\": \"…\"}"),
             }
-            send_json_response(
-                &mut stream,
-                400,
-                &json!({ "error": "Invalid body. Expected {'overlay_id', 'action'}" }),
-            );
         }
 
-        ("POST", "/stream/start") => {
-            state.is_streaming.store(true, Ordering::Relaxed);
-            state.broadcast_ws("stream_status", json!({ "streaming": true }));
-            send_json_response(
-                &mut stream,
-                200,
-                &json!({ "status": "ok", "streaming": true }),
-            );
-        }
-        ("POST", "/stream/stop") => {
-            state.is_streaming.store(false, Ordering::Relaxed);
-            state.broadcast_ws("stream_status", json!({ "streaming": false }));
-            send_json_response(
-                &mut stream,
-                200,
-                &json!({ "status": "ok", "streaming": false }),
-            );
-        }
-
-        ("POST", "/record/start") => {
-            state.is_recording.store(true, Ordering::Relaxed);
-            state.broadcast_ws("record_status", json!({ "recording": true }));
-            send_json_response(
-                &mut stream,
-                200,
-                &json!({ "status": "ok", "recording": true }),
-            );
-        }
-        ("POST", "/record/stop") => {
-            state.is_recording.store(false, Ordering::Relaxed);
-            state.broadcast_ws("record_status", json!({ "recording": false }));
-            send_json_response(
-                &mut stream,
-                200,
-                &json!({ "status": "ok", "recording": false }),
-            );
-        }
-
-        _ => {
-            send_json_response(
-                &mut stream,
-                404,
-                &json!({ "error": "Not Found", "uri": uri }),
-            );
-        }
+        _ => (404, json!({ "error": "Not Found", "path": req.path })),
     }
 }
 
-/// Helper function writing a standard HTTP JSON response.
+fn queue(state: &ControlState, cmd: ControlCommand) -> (u16, serde_json::Value) {
+    let label = format!("{cmd:?}");
+    state.push_command(cmd);
+    (200, json!({ "status": "queued", "command": label }))
+}
+
+/// Writes a JSON response with CORS headers.
 fn send_json_response(stream: &mut TcpStream, status_code: u16, body: &serde_json::Value) {
     let body_bytes = body.to_string().into_bytes();
     let status_line = match status_code {
@@ -421,13 +507,23 @@ fn send_json_response(stream: &mut TcpStream, status_code: u16, body: &serde_jso
         404 => "HTTP/1.1 404 Not Found",
         _ => "HTTP/1.1 500 Internal Server Error",
     };
-
-    let response = format!(
+    let head = format!(
         "{}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         status_line,
         body_bytes.len()
     );
-
-    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&body_bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_query_values() {
+        assert_eq!(percent_decode("team%201+score"), "team 1 score");
+        assert_eq!(percent_decode("a.b.c"), "a.b.c");
+        assert_eq!(percent_decode("100%"), "100%");
+    }
 }

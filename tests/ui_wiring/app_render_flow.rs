@@ -50,9 +50,6 @@ fn create_test_app() -> ZenocastApp {
         ))),
         master_volume: 1.0,
         master_muted: false,
-        show_open_dialog: false,
-        show_save_as_dialog: false,
-        file_dialog_path: "project.arxproj".to_string(),
         rename_scene_id: None,
         rename_scene_buffer: String::new(),
         live_gizmo_state: zeno_ui::TransformGizmoState::default(),
@@ -164,8 +161,8 @@ fn test_mode_switching_and_overlay_clicks() {
     );
 
     // 3. Click "+ Text" directly through UI interaction in EditOverlay mode
-    // Toolbar button "+ Text" is in the left panel toolbar around (50, 75)
-    let click_pos = egui::pos2(50.0, 75.0);
+    // Toolbar button "+ Text" is the first icon in the Layers panel toolbar
+    let click_pos = egui::pos2(28.0, 117.0);
     let _ = ctx.run(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

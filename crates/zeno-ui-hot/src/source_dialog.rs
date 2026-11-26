@@ -386,7 +386,13 @@ impl SourceDialogState {
     pub fn open_edit_definition(&mut self, def: &crate::project::SourceDefinition) {
         let settings = crate::live_graph::effective_settings(def);
         self.open_edit(
-            &def.id, &def.name, def.kind, &def.target, def.width, def.height, def.volume,
+            &def.id,
+            &def.name,
+            def.kind,
+            &def.target,
+            def.width,
+            def.height,
+            def.volume,
             def.muted,
         );
         self.color_rgba = settings.color;

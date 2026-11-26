@@ -55,6 +55,8 @@ pub struct OutputSettings {
     pub rate_control: String,
     pub stream_service: String,
     pub stream_url: String,
+    /// Kept in user preferences, never serialized into the project file.
+    #[serde(default, skip_serializing)]
     pub stream_key: String,
     pub record_directory: String,
     pub record_format: String,

@@ -112,7 +112,11 @@ impl FrameReadback {
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 state.store(
-                    if result.is_ok() { SLOT_READY } else { SLOT_FAILED },
+                    if result.is_ok() {
+                        SLOT_READY
+                    } else {
+                        SLOT_FAILED
+                    },
                     Ordering::Release,
                 );
             });

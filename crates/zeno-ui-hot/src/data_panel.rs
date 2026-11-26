@@ -1,318 +1,460 @@
-//! Esports fast data control panel (Data mode):
-//! Big, rapid controls for score increments (+/-), team/player names,
-//! series status, quick scene switcher buttons, and overlay triggers.
+//! Control Room: a production desk for live shows.
+//!
+//! Big one-click scene tiles (wired to the real project scenes and transitions), on-air
+//! controls, a match scoreboard, and an editor for the live data store that text sources
+//! and the remote control API read from. Text sources containing `{match.team1.score}`
+//! style placeholders update on air as soon as a value changes here.
 
-use egui::{Button, RichText, ScrollArea, TextEdit, Ui};
-use zeno_control::ControlState;
-use zeno_data::DataStore;
+use egui::{vec2, Align, Align2, CornerRadius, Layout, RichText, Sense, Stroke, Ui};
 
+use crate::app::ZenocastApp;
+use crate::icon::IconKind;
 use crate::theme::{
-    ACCENT, AMBER_WARN, BUTTON_HEIGHT, GRID_UNIT, RED_LIVE, SURFACE_0, SURFACE_2, SURFACE_3, TEXT,
-    TEXT_MUTED,
+    self, strong, BORDER, GREEN_OK, RED_LIVE, SURFACE_2, SURFACE_3, TEXT, TEXT_FAINT, TEXT_MUTED,
 };
 
-/// UI state for the Esports Data mode control panel.
+/// UI state for the Control Room.
 #[derive(Debug, Default)]
 pub struct DataPanelState {
-    pub team1_name: String,
-    pub team2_name: String,
-    pub caster1_name: String,
-    pub caster2_name: String,
-    pub map_name: String,
-    pub best_of: String,
+    /// Key being added in the live data editor.
+    pub new_key: String,
+    /// Value being added in the live data editor.
+    pub new_value: String,
+    /// Filter for the live data list.
+    pub filter: String,
+    /// In-progress edits of existing values, keyed by path.
+    pub edits: std::collections::HashMap<String, String>,
 }
 
-/// Renders the Esports Data Mode control panel.
-pub fn ui_esports_data_panel(
-    store: &DataStore,
-    control_state: &ControlState,
-    state: &mut DataPanelState,
-    ui: &mut Ui,
-) {
-    ScrollArea::vertical().show(ui, |ui| {
-        ui.add_space(GRID_UNIT);
+/// Data keys used by the scoreboard.
+pub const TEAM1_NAME: &str = "match.team1.name";
+pub const TEAM2_NAME: &str = "match.team2.name";
+pub const TEAM1_SCORE: &str = "match.team1.score";
+pub const TEAM2_SCORE: &str = "match.team2.score";
 
-        // --- Master Production Toolbar ---
+/// Parses operator input: integers stay numeric so `+1` buttons and APIs keep working.
+fn parse_value(raw: String) -> zeno_data::DataValue {
+    raw.trim()
+        .parse::<i64>()
+        .map(zeno_data::DataValue::from)
+        .unwrap_or_else(|_| zeno_data::DataValue::from(raw))
+}
+
+impl ZenocastApp {
+    /// Draws the Control Room mode.
+    pub fn draw_control_room(&mut self, ui: &mut Ui) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(24, 20))
+                    .show(ui, |ui| {
+                        let total = ui.available_width();
+                        let right_w = 360.0_f32.min(total * 0.36);
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(total - right_w - 20.0);
+                                self.control_room_header(ui);
+                                ui.add_space(18.0);
+                                self.control_room_scenes(ui);
+                                ui.add_space(18.0);
+                                self.control_room_scoreboard(ui);
+                            });
+                            ui.add_space(20.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(right_w);
+                                self.control_room_data(ui);
+                            });
+                        });
+                    });
+            });
+    }
+
+    fn control_room_header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("ESPORTS CONTROL PANEL").color(TEXT).strong());
-            ui.add_space(GRID_UNIT * 2.0);
-
-            let is_streaming = control_state
-                .is_streaming
-                .load(std::sync::atomic::Ordering::Relaxed);
-            let stream_btn = if is_streaming {
-                Button::new(RichText::new("[STREAMING]").color(SURFACE_0).strong()).fill(RED_LIVE)
-            } else {
-                Button::new(RichText::new("START STREAM").color(TEXT)).fill(SURFACE_2)
-            };
-            if ui.add_sized([130.0, BUTTON_HEIGHT], stream_btn).clicked() {
-                control_state
-                    .is_streaming
-                    .store(!is_streaming, std::sync::atomic::Ordering::Relaxed);
-            }
-
-            let is_recording = control_state
-                .is_recording
-                .load(std::sync::atomic::Ordering::Relaxed);
-            let record_btn = if is_recording {
-                Button::new(RichText::new("[REC]").color(SURFACE_0).strong()).fill(AMBER_WARN)
-            } else {
-                Button::new(RichText::new("RECORD").color(TEXT)).fill(SURFACE_2)
-            };
-            if ui.add_sized([110.0, BUTTON_HEIGHT], record_btn).clicked() {
-                control_state
-                    .is_recording
-                    .store(!is_recording, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
-
-        ui.add_space(GRID_UNIT);
-        ui.separator();
-        ui.add_space(GRID_UNIT);
-
-        // --- Fast Scene Switcher Buttons ---
-        ui.label(
-            RichText::new("ONE-CLICK SCENE SWITCHER")
-                .color(TEXT_MUTED)
-                .strong(),
-        );
-        ui.horizontal(|ui| {
-            let active_scene = control_state.current_scene.read().clone();
-            let scenes = [
-                "Starting Soon",
-                "Live Match",
-                "Caster Desk",
-                "Break",
-                "Ending",
-            ];
-
-            for scn in scenes {
-                let is_active = active_scene == scn;
-                let btn = if is_active {
-                    Button::new(
-                        RichText::new(format!("[{}]", scn))
-                            .color(SURFACE_0)
-                            .strong(),
-                    )
-                    .fill(ACCENT)
-                } else {
-                    Button::new(RichText::new(scn).color(TEXT)).fill(SURFACE_2)
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Control Room").font(strong(20.0)).color(TEXT));
+                let program = self
+                    .project
+                    .active_scene_id
+                    .as_ref()
+                    .and_then(|id| self.project.scenes.iter().find(|s| &s.id == id))
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| "—".into());
+                ui.label(RichText::new(format!("On program: {program}")).color(TEXT_MUTED));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let live_label = match self.outputs.streaming_elapsed() {
+                    Some(t) => format!("End Stream  {}", crate::outputs::format_hms(t)),
+                    None => "Go Live".into(),
                 };
-
-                if ui.add_sized([130.0, BUTTON_HEIGHT], btn).clicked() {
-                    *control_state.current_scene.write() = scn.to_string();
-                    control_state.broadcast_ws("scene_change", serde_json::json!({ "scene": scn }));
+                let live = crate::button::Button::new(live_label)
+                    .icon(IconKind::Radio)
+                    .height(38.0);
+                let live = if self.is_streaming {
+                    live.danger()
+                } else {
+                    live.primary()
+                };
+                if live.show(ui).clicked() {
+                    self.toggle_streaming();
                 }
+                let rec_label = match self.outputs.recording_elapsed() {
+                    Some(t) => format!("Stop  {}", crate::outputs::format_hms(t)),
+                    None => "Record".into(),
+                };
+                let rec = crate::button::Button::new(rec_label)
+                    .icon(IconKind::Record)
+                    .height(38.0);
+                let rec = if self.is_recording {
+                    rec.danger()
+                } else {
+                    rec.secondary()
+                };
+                if rec.show(ui).clicked() {
+                    self.toggle_recording();
+                }
+            });
+        });
+    }
+
+    fn control_room_scenes(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            theme::section_label(ui, "Scenes");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(if self.studio_mode {
+                        format!("Click to take live with {}", self.active_transition_kind)
+                    } else {
+                        "Click to switch instantly".to_string()
+                    })
+                    .size(11.5)
+                    .color(TEXT_FAINT),
+                );
+            });
+        });
+        ui.add_space(6.0);
+
+        let tile_w = 200.0;
+        let tile_h = 92.0;
+        let cols = ((ui.available_width() + 10.0) / (tile_w + 10.0))
+            .floor()
+            .max(1.0) as usize;
+        let scenes: Vec<(usize, String, String, usize)> = self
+            .project
+            .scenes
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i, s.id.clone(), s.name.clone(), s.sources.len()))
+            .collect();
+        let mut take: Option<String> = None;
+        for row in scenes.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for (index, id, name, count) in row {
+                    let on_program = self.project.active_scene_id.as_deref() == Some(id.as_str());
+                    let on_preview = self.studio_mode
+                        && self.project.preview_scene_id.as_deref() == Some(id.as_str())
+                        && !on_program;
+                    let (rect, resp) = ui.allocate_exact_size(vec2(tile_w, tile_h), Sense::click());
+                    let fill = if on_program {
+                        theme::with_alpha(RED_LIVE, 36)
+                    } else if resp.hovered() {
+                        SURFACE_3
+                    } else {
+                        SURFACE_2
+                    };
+                    let stroke = if on_program {
+                        Stroke::new(2.0_f32, RED_LIVE)
+                    } else if on_preview {
+                        Stroke::new(2.0_f32, GREEN_OK)
+                    } else {
+                        Stroke::new(1.0_f32, BORDER)
+                    };
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(10),
+                        fill,
+                        stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                    let p = ui.painter();
+                    p.text(
+                        rect.left_top() + vec2(14.0, 14.0),
+                        Align2::LEFT_TOP,
+                        format!("{}", index + 1),
+                        strong(11.0),
+                        TEXT_FAINT,
+                    );
+                    p.text(
+                        rect.left_center() + vec2(14.0, 4.0),
+                        Align2::LEFT_CENTER,
+                        name,
+                        strong(15.0),
+                        TEXT,
+                    );
+                    p.text(
+                        rect.left_bottom() + vec2(14.0, -12.0),
+                        Align2::LEFT_BOTTOM,
+                        format!("{count} source{}", if *count == 1 { "" } else { "s" }),
+                        egui::FontId::proportional(11.5),
+                        TEXT_MUTED,
+                    );
+                    if on_program || on_preview {
+                        let (label, color) = if on_program {
+                            ("ON AIR", RED_LIVE)
+                        } else {
+                            ("PREVIEW", GREEN_OK)
+                        };
+                        let galley = p.layout_no_wrap(label.into(), strong(10.0), TEXT);
+                        let br = egui::Rect::from_min_size(
+                            egui::pos2(rect.max.x - galley.size().x - 26.0, rect.min.y + 12.0),
+                            galley.size() + vec2(14.0, 6.0),
+                        );
+                        p.rect_filled(br, CornerRadius::same(9), color);
+                        p.galley(br.min + vec2(7.0, 3.0), galley, TEXT);
+                    }
+                    if resp.clicked() {
+                        take = Some(id.clone());
+                    }
+                }
+            });
+            ui.add_space(10.0);
+        }
+        if let Some(id) = take {
+            self.take_scene_live(&id);
+        }
+    }
+
+    fn control_room_scoreboard(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            theme::section_label(ui, "Scoreboard");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Reset scores").clicked() {
+                    self.data_store.set(TEAM1_SCORE, 0_i64);
+                    self.data_store.set(TEAM2_SCORE, 0_i64);
+                }
+                if ui.small_button("Swap sides").clicked() {
+                    for (a, b) in [(TEAM1_NAME, TEAM2_NAME), (TEAM1_SCORE, TEAM2_SCORE)] {
+                        let (va, vb) = (self.data_store.get(a), self.data_store.get(b));
+                        if let Some(v) = vb {
+                            self.data_store.set(a, v);
+                        }
+                        if let Some(v) = va {
+                            self.data_store.set(b, v);
+                        }
+                    }
+                }
+                if ui.small_button("Load sample match").clicked() {
+                    let roster = zeno_data::RosterManager::new();
+                    roster.sync_to_data_store(&roster.default_match(), &self.data_store);
+                    self.toasts.info("Sample match loaded into live data");
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 10.0) / 2.0;
+            for (name_key, score_key, fallback) in [
+                (TEAM1_NAME, TEAM1_SCORE, "Home"),
+                (TEAM2_NAME, TEAM2_SCORE, "Away"),
+            ] {
+                theme::card().show(ui, |ui| {
+                    ui.set_width(w - 22.0);
+                    let mut name = self
+                        .data_store
+                        .get(name_key)
+                        .map(|v| v.to_display_string())
+                        .unwrap_or_else(|| fallback.to_string());
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut name)
+                                .font(strong(15.0))
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        self.data_store.set(name_key, name);
+                    }
+                    ui.add_space(8.0);
+                    let score = self
+                        .data_store
+                        .get(score_key)
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(score.to_string())
+                                .font(strong(44.0))
+                                .color(TEXT),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if crate::button::Button::new("+1")
+                                .primary()
+                                .width(56.0)
+                                .height(44.0)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.data_store.set(score_key, score + 1);
+                            }
+                            if crate::button::Button::new("−1")
+                                .secondary()
+                                .width(44.0)
+                                .height(44.0)
+                                .enabled(score > 0)
+                                .show(ui)
+                                .clicked()
+                            {
+                                self.data_store.set(score_key, (score - 1).max(0));
+                            }
+                        });
+                    });
+                    ui.label(
+                        RichText::new(format!("{{{score_key}}}"))
+                            .monospace()
+                            .size(11.0)
+                            .color(TEXT_FAINT),
+                    )
+                    .on_hover_text("Use this placeholder in a Text source to show the score");
+                });
             }
         });
+    }
 
-        ui.add_space(GRID_UNIT * 1.5);
-        ui.separator();
-        ui.add_space(GRID_UNIT);
+    fn control_room_data(&mut self, ui: &mut Ui) {
+        theme::section_label(ui, "Live data");
+        ui.add_space(6.0);
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(
+                    "Values here drive {placeholders} in Text sources and can be read and \
+                     written through the remote control API.",
+                )
+                .size(11.5)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(8.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.data_panel_state.filter)
+                    .hint_text("Filter keys…")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(6.0);
 
-        // --- Live Scoreboard Fast Controls ---
-        ui.label(
-            RichText::new("LIVE MATCH SCOREBOARD")
-                .color(TEXT_MUTED)
-                .strong(),
-        );
-        ui.horizontal(|ui| {
-            // Team 1 Card
-            ui.group(|ui| {
-                ui.set_width(280.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("TEAM 1").color(TEXT_MUTED));
-                    let cur_t1 = store
-                        .get("scoreboard.team1.name")
-                        .map(|v| v.to_display_string())
-                        .unwrap_or_else(|| "Sentinels".to_string());
-                    if state.team1_name.is_empty() {
-                        state.team1_name = cur_t1;
-                    }
-                    if ui
-                        .add(TextEdit::singleline(&mut state.team1_name))
-                        .changed()
-                    {
-                        store.set("scoreboard.team1.name", state.team1_name.clone());
-                    }
-
-                    let cur_score_1 = store
-                        .get("scoreboard.team1.score")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0);
-
-                    ui.add_space(GRID_UNIT * 0.5);
-                    ui.horizontal(|ui| {
-                        ui.heading(
-                            RichText::new(format!("{}", cur_score_1))
-                                .size(36.0)
-                                .color(TEXT)
-                                .strong(),
-                        );
-                        ui.add_space(GRID_UNIT);
-
-                        let dec_btn = ui.add_sized(
-                            [40.0, 36.0],
-                            Button::new(RichText::new("-").size(20.0).color(TEXT)).fill(SURFACE_3),
-                        );
-                        crate::icon::show_aligned_tooltip(ui, &dec_btn, "Decrement Score");
-                        if dec_btn.clicked() {
-                            let new_score = (cur_score_1 - 1).max(0);
-                            store.set("scoreboard.team1.score", new_score);
-                        }
-
-                        let inc_btn = ui.add_sized(
-                            [50.0, 36.0],
-                            Button::new(RichText::new("+").size(24.0).color(SURFACE_0).strong())
-                                .fill(ACCENT),
-                        );
-                        crate::icon::show_aligned_tooltip(ui, &inc_btn, "Increment Score");
-                        if inc_btn.clicked() {
-                            let new_score = cur_score_1 + 1;
-                            store.set("scoreboard.team1.score", new_score);
-                        }
-                    });
-                });
-            });
-
-            ui.add_space(GRID_UNIT);
-
-            // Team 2 Card
-            ui.group(|ui| {
-                ui.set_width(280.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("TEAM 2").color(TEXT_MUTED));
-                    let cur_t2 = store
-                        .get("scoreboard.team2.name")
-                        .map(|v| v.to_display_string())
-                        .unwrap_or_else(|| "Fnatic".to_string());
-                    if state.team2_name.is_empty() {
-                        state.team2_name = cur_t2;
-                    }
-                    if ui
-                        .add(TextEdit::singleline(&mut state.team2_name))
-                        .changed()
-                    {
-                        store.set("scoreboard.team2.name", state.team2_name.clone());
-                    }
-
-                    let cur_score_2 = store
-                        .get("scoreboard.team2.score")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0);
-
-                    ui.add_space(GRID_UNIT * 0.5);
-                    ui.horizontal(|ui| {
-                        ui.heading(
-                            RichText::new(format!("{}", cur_score_2))
-                                .size(36.0)
-                                .color(TEXT)
-                                .strong(),
-                        );
-                        ui.add_space(GRID_UNIT);
-
-                        let dec_btn = ui.add_sized(
-                            [40.0, 36.0],
-                            Button::new(RichText::new("-").size(20.0).color(TEXT)).fill(SURFACE_3),
-                        );
-                        crate::icon::show_aligned_tooltip(ui, &dec_btn, "Decrement Score");
-                        if dec_btn.clicked() {
-                            let new_score = (cur_score_2 - 1).max(0);
-                            store.set("scoreboard.team2.score", new_score);
-                        }
-
-                        let inc_btn = ui.add_sized(
-                            [50.0, 36.0],
-                            Button::new(RichText::new("+").size(24.0).color(SURFACE_0).strong())
-                                .fill(ACCENT),
-                        );
-                        crate::icon::show_aligned_tooltip(ui, &inc_btn, "Increment Score");
-                        if inc_btn.clicked() {
-                            let new_score = cur_score_2 + 1;
-                            store.set("scoreboard.team2.score", new_score);
-                        }
-                    });
-                });
-            });
-        });
-
-        ui.add_space(GRID_UNIT * 1.5);
-        ui.separator();
-        ui.add_space(GRID_UNIT);
-
-        // --- Rapid Overlay Triggers ---
-        ui.label(
-            RichText::new("RAPID OVERLAY TRIGGERS")
-                .color(TEXT_MUTED)
-                .strong(),
-        );
-        ui.horizontal(|ui| {
-            let triggers = [
-                ("Scoreboard", "scoreboard_overlay"),
-                ("Lower Third", "lower_third_overlay"),
-                ("Starting Soon", "starting_soon_overlay"),
-                ("Kill Feed", "kill_feed_overlay"),
-            ];
-
-            for (label, id) in triggers {
-                if ui
-                    .add_sized(
-                        [140.0, BUTTON_HEIGHT],
-                        Button::new(RichText::new(format!("Toggle {}", label)).color(TEXT))
-                            .fill(SURFACE_2),
+            let filter = self.data_panel_state.filter.trim().to_lowercase();
+            let mut entries: Vec<(String, String)> = self
+                .data_store
+                .to_snapshot()
+                .values
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        zeno_data::DataValue::from_json(v).to_display_string(),
                     )
+                })
+                .filter(|(k, _)| filter.is_empty() || k.to_lowercase().contains(&filter))
+                .collect();
+            entries.sort();
+
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if entries.is_empty() {
+                        ui.add_space(12.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new("No live data yet").color(TEXT_FAINT));
+                        });
+                        ui.add_space(12.0);
+                    }
+                    for (key, value) in entries {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                vec2(150.0, 22.0),
+                                egui::Label::new(
+                                    RichText::new(&key).monospace().size(11.0).color(TEXT_MUTED),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(format!("{{{key}}}"));
+                            let edit = self
+                                .data_panel_state
+                                .edits
+                                .entry(key.clone())
+                                .or_insert_with(|| value.clone());
+                            let resp = ui
+                                .add(egui::TextEdit::singleline(edit).desired_width(f32::INFINITY));
+                            if resp.lost_focus() {
+                                let new = edit.clone();
+                                self.data_panel_state.edits.remove(&key);
+                                if new != value {
+                                    self.data_store.set(key.clone(), parse_value(new));
+                                }
+                            } else if !resp.has_focus() {
+                                *edit = value.clone();
+                            }
+                        });
+                    }
+                });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.data_panel_state.new_key)
+                        .hint_text("new.key")
+                        .desired_width(130.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.data_panel_state.new_value)
+                        .hint_text("value")
+                        .desired_width(110.0),
+                );
+                let key = self.data_panel_state.new_key.trim().to_string();
+                if ui
+                    .add_enabled(!key.is_empty(), egui::Button::new("Add"))
                     .clicked()
                 {
-                    control_state
-                        .overlay_triggers
-                        .write()
-                        .push((id.to_string(), "toggle".to_string()));
-                    control_state.broadcast_ws(
-                        "overlay_trigger",
-                        serde_json::json!({ "overlay_id": id, "action": "toggle" }),
+                    let raw = std::mem::take(&mut self.data_panel_state.new_value);
+                    self.data_store.set(key, parse_value(raw));
+                    self.data_panel_state.new_key.clear();
+                }
+            });
+        });
+
+        ui.add_space(16.0);
+        theme::section_label(ui, "Remote control");
+        ui.add_space(6.0);
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match self.remote_api_address() {
+                Some(addr) => {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, GREEN_OK);
+                        ui.label(RichText::new(format!("http://{addr}")).color(TEXT));
+                    });
+                    ui.label(
+                        RichText::new(
+                            "Stream Deck, Companion and scripts can switch scenes, start \
+                             outputs and update live data.",
+                        )
+                        .size(11.5)
+                        .color(TEXT_MUTED),
                     );
                 }
+                None => {
+                    ui.label(RichText::new("API is off").color(TEXT_MUTED));
+                }
+            }
+            if ui.link("Configure…").clicked() {
+                self.show_settings = true;
+                self.settings_tab = crate::app::SettingsTab::Remote;
             }
         });
-
-        // --- Tournament & Roster Presets ---
-        ui.add_space(GRID_UNIT * 1.5);
-        ui.separator();
-        ui.add_space(GRID_UNIT);
-
-        ui.label(
-            RichText::new("TOURNAMENT & ROSTER PRESETS")
-                .color(TEXT_MUTED)
-                .strong(),
-        );
-        ui.horizontal(|ui| {
-            let roster_mgr = zeno_data::RosterManager::new();
-            if ui
-                .add_sized(
-                    [160.0, BUTTON_HEIGHT],
-                    Button::new(RichText::new("Load SEN vs FNC").color(TEXT)).fill(SURFACE_2),
-                )
-                .clicked()
-            {
-                let m = roster_mgr.default_match();
-                roster_mgr.sync_to_data_store(&m, store);
-            }
-            if ui
-                .add_sized(
-                    [160.0, BUTTON_HEIGHT],
-                    Button::new(RichText::new("Load C9 vs T1").color(TEXT)).fill(SURFACE_2),
-                )
-                .clicked()
-            {
-                let mut m = roster_mgr.default_match();
-                if let Some(t1) = roster_mgr.find_team("C9") {
-                    m.team1 = t1.clone();
-                }
-                if let Some(t2) = roster_mgr.find_team("T1") {
-                    m.team2 = t2.clone();
-                }
-                roster_mgr.sync_to_data_store(&m, store);
-            }
-        });
-    });
+    }
 }

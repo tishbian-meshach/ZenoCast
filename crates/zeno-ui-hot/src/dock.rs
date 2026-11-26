@@ -11,10 +11,44 @@ use crate::icon::{
 };
 use crate::project::Project;
 use crate::theme::{
-    ACCENT, AMBER_WARN, BORDER_WIDTH, CORNER_RADIUS, GRID_UNIT, RED_LIVE, ROW_HEIGHT_LIST,
-    SURFACE_2, TEXT, TEXT_MUTED, TRANSPARENT,
+    ACCENT, AMBER_WARN, CORNER_RADIUS, GREEN_OK, GRID_UNIT, RED_LIVE, ROW_HEIGHT_LIST, SURFACE_2,
+    SURFACE_3, TEXT, TEXT_FAINT, TEXT_MUTED, TRANSPARENT,
 };
 use crate::transform_gizmo::{TransformGizmoEvent, TransformGizmoItem, TransformGizmoState};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MonitorKind {
+    Preview,
+    Program,
+}
+
+/// Icon representing a source type.
+pub fn source_kind_icon(kind: crate::project::SourceKind) -> IconKind {
+    use crate::project::SourceKind as K;
+    match kind {
+        K::DisplayCapture => IconKind::Monitor,
+        K::WindowCapture => IconKind::AppWindow,
+        K::CameraFeed => IconKind::Camera,
+        K::MediaFile => IconKind::Film,
+        K::Image => IconKind::Image,
+        K::Color => IconKind::Palette,
+        K::Text => IconKind::Type,
+        K::AudioInput => IconKind::Mic,
+        K::AudioOutput => IconKind::Speaker,
+        K::ArxOverlay => IconKind::Layers,
+        K::Browser => IconKind::Globe,
+    }
+}
+
+/// Largest size with the canvas aspect ratio that fits in `avail`.
+fn fit_aspect(avail: egui::Vec2, canvas: egui::Vec2) -> egui::Vec2 {
+    let aspect = canvas.x / canvas.y;
+    if avail.x / aspect <= avail.y {
+        vec2(avail.x, avail.x / aspect)
+    } else {
+        vec2(avail.y * aspect, avail.y)
+    }
+}
 
 /// Studio panel tabs available in Live production mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -36,44 +70,76 @@ impl StudioTab {
             Self::Sources => "Sources",
             Self::AudioMixer => "Audio Mixer",
             Self::Transitions => "Transitions",
-            Self::StreamControls => "Stream & Record",
+            Self::StreamControls => "Output",
         }
     }
 }
 
-/// Creates the broadcast studio default dock layout for Live mode.
+/// Default Studio layout: Scenes and Sources on the left, monitors in the centre with the
+/// audio mixer underneath, and Output / Transitions on the right.
 pub fn create_default_live_layout() -> DockState<StudioTab> {
     let mut dock_state = DockState::new(vec![StudioTab::PreviewProgram]);
-
-    // Split bottom area for studio control panels (taking ~45% bottom space)
-    let [_top_node, bottom_node] =
-        dock_state
-            .main_surface_mut()
-            .split_below(NodeIndex::root(), 0.55, vec![StudioTab::Scenes]);
-
-    // Split bottom into Scenes (left), Sources (mid-left), Mixer (middle), Transitions (mid-right), Controls (right)
-    let [_scenes, sources] =
-        dock_state
-            .main_surface_mut()
-            .split_right(bottom_node, 0.18, vec![StudioTab::Sources]);
-
-    let [_sources, mixer] =
-        dock_state
-            .main_surface_mut()
-            .split_right(sources, 0.26, vec![StudioTab::AudioMixer]);
-
-    let [_mixer, transitions] =
-        dock_state
-            .main_surface_mut()
-            .split_right(mixer, 0.45, vec![StudioTab::Transitions]);
-
-    let [_transitions, _controls] = dock_state.main_surface_mut().split_right(
-        transitions,
-        0.42,
-        vec![StudioTab::StreamControls],
-    );
-
+    let surface = dock_state.main_surface_mut();
+    let [center, left] = surface.split_left(NodeIndex::root(), 0.19, vec![StudioTab::Scenes]);
+    let [_scenes, _sources] = surface.split_below(left, 0.42, vec![StudioTab::Sources]);
+    let [center, right] = surface.split_right(center, 0.74, vec![StudioTab::StreamControls]);
+    let [_output, _transitions] = surface.split_below(right, 0.58, vec![StudioTab::Transitions]);
+    let [_monitors, _mixer] = surface.split_below(center, 0.70, vec![StudioTab::AudioMixer]);
     dock_state
+}
+
+/// Dock styling: panels read as cards separated by thin gutters on the app backdrop.
+pub fn studio_dock_style(style: &egui::Style) -> egui_dock::Style {
+    use crate::theme::{BORDER, SURFACE_0, SURFACE_1};
+    let mut s = egui_dock::Style::from_egui(style);
+    s.dock_area_padding = Some(egui::Margin::same(6));
+    s.main_surface_border_stroke = Stroke::NONE;
+    s.main_surface_border_rounding = CornerRadius::ZERO;
+
+    s.separator.width = 6.0;
+    s.separator.extra_interact_width = 2.0;
+    s.separator.extra = 120.0;
+    s.separator.color_idle = SURFACE_0;
+    s.separator.color_hovered = crate::theme::with_alpha(ACCENT, 140);
+    s.separator.color_dragged = ACCENT;
+
+    s.tab_bar.bg_fill = SURFACE_1;
+    s.tab_bar.height = 32.0;
+    s.tab_bar.hline_color = BORDER;
+    s.tab_bar.corner_radius = CornerRadius {
+        nw: 8,
+        ne: 8,
+        sw: 0,
+        se: 0,
+    };
+    s.tab_bar.fill_tab_bar = false;
+
+    for (t, text) in [
+        (&mut s.tab.active, TEXT),
+        (&mut s.tab.focused, TEXT),
+        (&mut s.tab.active_with_kb_focus, TEXT),
+        (&mut s.tab.focused_with_kb_focus, TEXT),
+        (&mut s.tab.inactive, TEXT_MUTED),
+        (&mut s.tab.inactive_with_kb_focus, TEXT_MUTED),
+        (&mut s.tab.hovered, TEXT),
+    ] {
+        t.bg_fill = SURFACE_1;
+        t.outline_color = TRANSPARENT;
+        t.text_color = text;
+        t.corner_radius = CornerRadius::same(6);
+    }
+    s.tab.hline_below_active_tab_name = false;
+    s.tab.tab_body.bg_fill = SURFACE_1;
+    s.tab.tab_body.stroke = Stroke::NONE;
+    s.tab.tab_body.inner_margin = egui::Margin::same(10);
+    s.tab.tab_body.corner_radius = CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: 8,
+        se: 8,
+    };
+    s.overlay.selection_color = crate::theme::with_alpha(ACCENT, 60);
+    s
 }
 
 /// Dynamic context passed into tab rendering.
@@ -83,10 +149,7 @@ pub struct StudioTabViewer<'a> {
     pub selected_source_id: &'a mut Option<String>,
     pub is_streaming: bool,
     pub is_recording: bool,
-    pub fps: f32,
-    pub dropped_percent: f32,
-    pub bitrate_kbps: u32,
-    pub stream_time: String,
+    pub output_info: OutputPanelInfo,
     pub active_transition_kind: &'a mut String,
     pub transition_duration_ms: &'a mut u32,
     pub t_bar_progress: &'a mut f32,
@@ -140,16 +203,14 @@ impl<'a> TabViewer for StudioTabViewer<'a> {
     type Tab = StudioTab;
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
-        match tab {
-            StudioTab::PreviewProgram => {
-                if self.studio_mode {
-                    "Preview / Program".into()
-                } else {
-                    "Program".into()
-                }
-            }
-            _ => tab.title().into(),
-        }
+        let text = match tab {
+            StudioTab::PreviewProgram if self.studio_mode => "Preview / Program",
+            StudioTab::PreviewProgram => "Program",
+            _ => tab.title(),
+        };
+        egui::RichText::new(text)
+            .font(crate::theme::strong(12.0))
+            .into()
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
@@ -173,275 +234,294 @@ impl<'a> TabViewer for StudioTabViewer<'a> {
 }
 
 impl<'a> StudioTabViewer<'a> {
-    /// Renders Preview and Program monitors with T-Bar and Quick Action bus in Studio Mode,
-    /// or single Program monitor in Normal Mode.
+    /// Renders the Program monitor (Normal Mode) or Preview | transition bus | Program
+    /// (Studio Mode).
     fn ui_preview_program(&mut self, ui: &mut Ui) {
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !ui.ctx().wants_keyboard_input() {
             *self.selected_source_id = None;
         }
+        let canvas = vec2(
+            (self.project.settings.video.base_width as f32).max(1.0),
+            (self.project.settings.video.base_height as f32).max(1.0),
+        );
+        let header_h = 26.0;
+        let avail = ui.available_size() - vec2(0.0, header_h + 6.0);
+
         if self.studio_mode {
-            self.ui_studio_mode_monitors(ui);
+            const BUS_W: f32 = 92.0;
+            let max_w = ((avail.x - BUS_W - 16.0) * 0.5).max(120.0);
+            let size = fit_aspect(vec2(max_w, avail.y.max(80.0)), canvas);
+            let total_w = size.x * 2.0 + BUS_W + 16.0;
+            let pad = ((ui.available_width() - total_w) * 0.5).max(0.0);
+            ui.horizontal_top(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| self.monitor(ui, size, MonitorKind::Preview, canvas));
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.set_width(BUS_W);
+                    ui.add_space(header_h + 6.0 + (size.y - 220.0).max(0.0) * 0.5);
+                    self.transition_bus(ui);
+                });
+                ui.add_space(8.0);
+                ui.vertical(|ui| self.monitor(ui, size, MonitorKind::Program, canvas));
+            });
         } else {
-            self.ui_normal_mode_monitor(ui);
+            let size = fit_aspect(vec2(avail.x.max(120.0), avail.y.max(80.0)), canvas);
+            let pad = ((ui.available_width() - size.x) * 0.5).max(0.0);
+            ui.horizontal_top(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| self.monitor(ui, size, MonitorKind::Program, canvas));
+            });
         }
     }
 
-    /// Renders dual Preview and Program monitors with T-Bar and Quick Action bus.
-    fn ui_studio_mode_monitors(&mut self, ui: &mut Ui) {
-        let avail_w = ui.available_width().max(320.0);
-        let avail_h = (ui.available_height() - 28.0).max(90.0);
+    fn scene_name(&self, id: Option<&str>) -> String {
+        id.and_then(|id| self.project.scenes.iter().find(|s| s.id == id))
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "No scene".into())
+    }
 
-        const CONTROLS_COL_WIDTH: f32 = 90.0;
-        let max_w_per_monitor = ((avail_w - CONTROLS_COL_WIDTH) * 0.5).max(120.0);
-        let max_h_per_monitor = avail_h;
-
-        let (monitor_width, monitor_height) = if max_w_per_monitor * 9.0 / 16.0 <= max_h_per_monitor
-        {
-            (max_w_per_monitor, max_w_per_monitor * 9.0 / 16.0)
-        } else {
-            (max_h_per_monitor * 16.0 / 9.0, max_h_per_monitor)
+    /// Draws one monitor with its tally header. The editable monitor (Program in Normal
+    /// Mode, Preview in Studio Mode) carries the transform gizmo.
+    fn monitor(&mut self, ui: &mut Ui, size: egui::Vec2, kind: MonitorKind, canvas: egui::Vec2) {
+        let live = self.is_streaming || self.is_recording;
+        let (label, scene_id, tex, tally) = match kind {
+            MonitorKind::Preview => (
+                "PREVIEW",
+                self.project.preview_scene_id.clone(),
+                self.preview_texture_id,
+                GREEN_OK,
+            ),
+            MonitorKind::Program => (
+                "PROGRAM",
+                self.project.active_scene_id.clone(),
+                self.program_texture_id,
+                if live { RED_LIVE } else { SURFACE_3 },
+            ),
         };
+        let editable = match kind {
+            MonitorKind::Preview => true,
+            MonitorKind::Program => !self.studio_mode,
+        };
+        let scene_name = self.scene_name(scene_id.as_deref());
 
-        let total_content_w = 2.0 * monitor_width + CONTROLS_COL_WIDTH;
-        let x_pad = ((avail_w - total_content_w) * 0.5).max(0.0);
-
-        ui.horizontal(|ui| {
-            if x_pad > 0.0 {
-                ui.add_space(x_pad);
-            }
-
-            // Left: Preview Monitor
-            ui.vertical(|ui| {
-                let preview_name = self.project.preview_scene_id.as_deref().unwrap_or("None");
-                ui.horizontal(|ui| {
-                    ui.colored_label(AMBER_WARN, "PREVIEW");
-                    ui.colored_label(TEXT_MUTED, format!("({})", preview_name));
+        // Header: tally pill, scene name, on-air marker.
+        ui.allocate_ui_with_layout(
+            vec2(size.x, 26.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                crate::theme::badge(ui, label, TEXT, tally);
+                ui.label(
+                    egui::RichText::new(&scene_name)
+                        .font(crate::theme::strong(13.0))
+                        .color(TEXT),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if matches!(kind, MonitorKind::Program) && live {
+                        ui.label(
+                            egui::RichText::new(if self.is_streaming { "ON AIR" } else { "REC" })
+                                .font(crate::theme::strong(11.5))
+                                .color(RED_LIVE),
+                        );
+                    } else {
+                        ui.label(
+                            egui::RichText::new(format!("{}×{}", canvas.x, canvas.y))
+                                .size(11.0)
+                                .color(TEXT_FAINT),
+                        );
+                    }
                 });
+            },
+        );
+        ui.add_space(6.0);
 
-                let (rect, _response) =
-                    ui.allocate_exact_size(vec2(monitor_width, monitor_height), Sense::hover());
-                crate::theme::paint_checkerboard(ui.painter(), rect, 16.0);
-                if let Some(tex_id) = self.preview_texture_id {
-                    ui.painter().image(
-                        tex_id,
-                        rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        crate::theme::TINT_NONE,
-                    );
-                } else {
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        preview_name,
-                        FontId::proportional(16.0),
-                        TEXT_MUTED,
-                    );
+        let (rect, _resp) = ui.allocate_exact_size(size, Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), crate::theme::MONITOR_BG);
+        match tex {
+            Some(tex_id) => {
+                ui.painter().image(
+                    tex_id,
+                    rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    crate::theme::TINT_NONE,
+                );
+            }
+            None => {
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    &scene_name,
+                    FontId::proportional(16.0),
+                    TEXT_MUTED,
+                );
+            }
+        }
+        if editable {
+            let canvas_response = self.monitor_gizmo(ui, rect, canvas);
+            self.render_canvas_context_menu(&canvas_response);
+        }
+        let border = if matches!(kind, MonitorKind::Program) && live {
+            Stroke::new(2.0_f32, RED_LIVE)
+        } else if matches!(kind, MonitorKind::Preview) {
+            Stroke::new(1.5_f32, crate::theme::with_alpha(GREEN_OK, 160))
+        } else {
+            Stroke::new(1.0_f32, crate::theme::BORDER_STRONG)
+        };
+        ui.painter()
+            .rect_stroke(rect, CornerRadius::same(4), border, StrokeKind::Outside);
+    }
+
+    /// Transform gizmo over the editable monitor; returns the canvas response.
+    fn monitor_gizmo(
+        &mut self,
+        ui: &mut Ui,
+        rect: egui::Rect,
+        canvas: egui::Vec2,
+    ) -> egui::Response {
+        let gizmo_items: Vec<TransformGizmoItem> = self
+            .project
+            .editable_sources(self.studio_mode)
+            .into_iter()
+            .map(|src| TransformGizmoItem {
+                id: src.id.clone(),
+                name: src.name.clone(),
+                center_x: src.x + src.width * 0.5,
+                center_y: src.y + src.height * 0.5,
+                width: src.width,
+                height: src.height,
+                rotation_degrees: src.rotation,
+                locked: src.locked,
+                visible: src.visible,
+            })
+            .collect();
+        let selected_ids: Vec<String> = self.selected_source_id.iter().cloned().collect();
+        let zoom = rect.width() / canvas.x;
+        let (canvas_response, events) = self.live_gizmo_state.draw_and_interact_with_response(
+            ui,
+            rect,
+            canvas,
+            egui::Vec2::ZERO,
+            zoom,
+            &gizmo_items,
+            &selected_ids,
+        );
+
+        for event in events {
+            match event {
+                TransformGizmoEvent::SelectOnly(id) => *self.selected_source_id = Some(id),
+                TransformGizmoEvent::ToggleSelect(id) => {
+                    if self.selected_source_id.as_deref() == Some(&id) {
+                        *self.selected_source_id = None;
+                    } else {
+                        *self.selected_source_id = Some(id);
+                    }
                 }
-
-                // Interactive on-canvas Transform Gizmo for Preview Monitor
-                let mut gizmo_items = Vec::new();
-                for src in self.project.editable_sources(self.studio_mode) {
-                    gizmo_items.push(TransformGizmoItem {
-                        id: src.id.clone(),
-                        name: src.name.clone(),
-                        center_x: src.x + src.width * 0.5,
-                        center_y: src.y + src.height * 0.5,
-                        width: src.width,
-                        height: src.height,
-                        rotation_degrees: src.rotation,
-                        locked: src.locked,
-                        visible: src.visible,
-                    });
+                TransformGizmoEvent::SelectMultiple(ids) => {
+                    if let Some(first) = ids.first() {
+                        *self.selected_source_id = Some(first.clone());
+                    }
                 }
-
-                let selected_ids = if let Some(ref sel_id) = *self.selected_source_id {
-                    vec![sel_id.clone()]
-                } else {
-                    Vec::new()
-                };
-
-                let canvas_w = (self.project.settings.video.base_width as f32).max(1.0);
-                let canvas_h = (self.project.settings.video.base_height as f32).max(1.0);
-                let canvas_size = vec2(canvas_w, canvas_h);
-                let zoom = rect.width() / canvas_size.x;
-
-                let (canvas_response, events) =
-                    self.live_gizmo_state.draw_and_interact_with_response(
-                        ui,
-                        rect,
-                        canvas_size,
-                        egui::Vec2::ZERO,
-                        zoom,
-                        &gizmo_items,
-                        &selected_ids,
-                    );
-
-                for event in events {
-                    match event {
-                        TransformGizmoEvent::SelectOnly(id) => {
-                            *self.selected_source_id = Some(id);
-                        }
-                        TransformGizmoEvent::ToggleSelect(id) => {
-                            if self.selected_source_id.as_deref() == Some(&id) {
-                                *self.selected_source_id = None;
-                            } else {
-                                *self.selected_source_id = Some(id);
-                            }
-                        }
-                        TransformGizmoEvent::SelectMultiple(ids) => {
-                            if let Some(first) = ids.first() {
-                                *self.selected_source_id = Some(first.clone());
-                            }
-                        }
-                        TransformGizmoEvent::DeselectAll => {
-                            *self.selected_source_id = None;
-                        }
-                        TransformGizmoEvent::DragStarted => {
-                            *self.trigger_snapshot_undo = true;
-                        }
-                        TransformGizmoEvent::Transformed {
-                            id,
-                            center_x,
-                            center_y,
-                            width,
-                            height,
-                            rotation_degrees,
-                        } => {
-                            if let Some(sources) =
-                                self.project.editable_sources_mut(self.studio_mode)
-                            {
-                                if let Some(src) = sources.iter_mut().find(|s| s.id == id) {
-                                    src.x = center_x - width * 0.5;
-                                    src.y = center_y - height * 0.5;
-                                    src.width = width;
-                                    src.height = height;
-                                    src.rotation = rotation_degrees;
-                                    *self.trigger_transform_source = Some((
-                                        src.id.clone(),
-                                        src.x,
-                                        src.y,
-                                        src.width,
-                                        src.height,
-                                        src.rotation,
-                                    ));
-                                }
-                            }
+                TransformGizmoEvent::DeselectAll => *self.selected_source_id = None,
+                TransformGizmoEvent::DragStarted => *self.trigger_snapshot_undo = true,
+                TransformGizmoEvent::Transformed {
+                    id,
+                    center_x,
+                    center_y,
+                    width,
+                    height,
+                    rotation_degrees,
+                } => {
+                    if let Some(sources) = self.project.editable_sources_mut(self.studio_mode) {
+                        if let Some(src) = sources.iter_mut().find(|s| s.id == id) {
+                            src.x = center_x - width * 0.5;
+                            src.y = center_y - height * 0.5;
+                            src.width = width;
+                            src.height = height;
+                            src.rotation = rotation_degrees;
+                            *self.trigger_transform_source = Some((
+                                src.id.clone(),
+                                src.x,
+                                src.y,
+                                src.width,
+                                src.height,
+                                src.rotation,
+                            ));
                         }
                     }
                 }
+            }
+        }
+        canvas_response
+    }
 
-                // Context menu on the Preview Canvas (Right-Click support)
-                self.render_canvas_context_menu(&canvas_response);
-
-                ui.painter().rect_stroke(
-                    rect,
-                    CornerRadius::same(CORNER_RADIUS as u8),
-                    Stroke::new(BORDER_WIDTH, AMBER_WARN),
-                    StrokeKind::Inside,
-                );
-            });
-
-            // Center: T-Bar & Transition Buttons
-            ui.vertical(|ui| {
-                ui.add_space(20.0);
-                let cut_acc = self
-                    .project
-                    .settings
-                    .hotkeys
-                    .registry
-                    .accelerator_text(crate::hotkey_registry::ActionId::Cut);
-                let cut_tooltip = if cut_acc.is_empty() {
-                    "Cut (Preview Ã¢â€ â€™ Program immediately)".to_string()
-                } else {
-                    format!("Cut (Preview Ã¢â€ â€™ Program immediately) [{}]", cut_acc)
-                };
-                if Button::new("CUT")
-                    .primary()
-                    .tooltip(cut_tooltip)
-                    .show(ui)
-                    .clicked()
-                {
+    /// CUT / AUTO buttons and the T-bar between the Studio Mode monitors.
+    fn transition_bus(&mut self, ui: &mut Ui) {
+        let registry = &self.project.settings.hotkeys.registry;
+        let with_key = |base: &str, action| {
+            let acc = registry.accelerator_text(action);
+            if acc.is_empty() {
+                base.to_string()
+            } else {
+                format!("{base}  [{acc}]")
+            }
+        };
+        let cut_tip = with_key(
+            "Cut: put Preview on air instantly",
+            crate::hotkey_registry::ActionId::Cut,
+        );
+        let auto_tip = with_key(
+            "Auto: run the transition to Preview",
+            crate::hotkey_registry::ActionId::AutoTransition,
+        );
+        ui.vertical_centered(|ui| {
+            if Button::new("CUT")
+                .secondary()
+                .width(84.0)
+                .height(36.0)
+                .tooltip(cut_tip)
+                .show(ui)
+                .clicked()
+            {
+                *self.trigger_cut = true;
+            }
+            ui.add_space(6.0);
+            if Button::new("AUTO")
+                .primary()
+                .width(84.0)
+                .height(36.0)
+                .tooltip(auto_tip)
+                .show(ui)
+                .clicked()
+            {
+                *self.trigger_auto = true;
+            }
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} · {} ms",
+                    self.active_transition_kind, self.transition_duration_ms
+                ))
+                .size(10.5)
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            ui.label(
+                egui::RichText::new("T-BAR")
+                    .font(crate::theme::strong(10.0))
+                    .color(TEXT_FAINT),
+            );
+            let slider = egui::Slider::new(self.t_bar_progress, 0.0..=1.0)
+                .vertical()
+                .show_value(false);
+            let resp = ui.add_sized(vec2(36.0, 110.0), slider);
+            if resp.drag_stopped() {
+                if *self.t_bar_progress >= 0.95 {
                     *self.trigger_cut = true;
                 }
-                ui.add_space(GRID_UNIT);
-                let auto_acc = self
-                    .project
-                    .settings
-                    .hotkeys
-                    .registry
-                    .accelerator_text(crate::hotkey_registry::ActionId::AutoTransition);
-                let auto_tooltip = if auto_acc.is_empty() {
-                    "Trigger Transition (Auto)".to_string()
-                } else {
-                    format!("Trigger Transition (Auto) [{}]", auto_acc)
-                };
-                if Button::new("AUTO")
-                    .secondary()
-                    .tooltip(auto_tooltip)
-                    .show(ui)
-                    .clicked()
-                {
-                    *self.trigger_auto = true;
-                }
-                ui.add_space(GRID_UNIT);
-
-                ui.label("T-BAR");
-                let slider = egui::Slider::new(self.t_bar_progress, 0.0..=1.0)
-                    .vertical()
-                    .show_value(false);
-                let resp = ui.add_sized(vec2(40.0, 100.0), slider);
-                if resp.drag_stopped() {
-                    if *self.t_bar_progress >= 0.95 {
-                        *self.trigger_cut = true;
-                    }
-                    // Releasing early cancels the manual transition.
-                    *self.t_bar_progress = 0.0;
-                }
-            });
-
-            // Right: Program Monitor
-            ui.vertical(|ui| {
-                let active_name = self.project.active_scene_id.as_deref().unwrap_or("None");
-                ui.horizontal(|ui| {
-                    if self.is_streaming || self.is_recording {
-                        ui.colored_label(RED_LIVE, "PROGRAM - ON AIR");
-                    } else {
-                        ui.colored_label(TEXT, "PROGRAM");
-                    }
-                    ui.colored_label(TEXT_MUTED, format!("({})", active_name));
-                });
-
-                let (rect, _response) =
-                    ui.allocate_exact_size(vec2(monitor_width, monitor_height), Sense::hover());
-                let border_color = if self.is_streaming || self.is_recording {
-                    RED_LIVE
-                } else {
-                    ACCENT
-                };
-                crate::theme::paint_checkerboard(ui.painter(), rect, 16.0);
-                if let Some(tex_id) = self.program_texture_id {
-                    ui.painter().image(
-                        tex_id,
-                        rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        crate::theme::TINT_NONE,
-                    );
-                } else {
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        active_name,
-                        FontId::proportional(16.0),
-                        TEXT_MUTED,
-                    );
-                }
-                ui.painter().rect_stroke(
-                    rect,
-                    CornerRadius::same(CORNER_RADIUS as u8),
-                    Stroke::new(BORDER_WIDTH, border_color),
-                    StrokeKind::Inside,
-                );
-            });
+                // Releasing early cancels the manual transition.
+                *self.t_bar_progress = 0.0;
+            }
         });
     }
 
@@ -750,7 +830,7 @@ impl<'a> StudioTabViewer<'a> {
                 }
                 ui.close_menu();
             }
-            if ui.button("Rotate 90Ã‚Â° CW").clicked() {
+            if ui.button("Rotate 90° CW").clicked() {
                 *self.trigger_snapshot_undo = true;
                 if let Some(srcs) = self.project.editable_sources_mut(self.studio_mode) {
                     if let Some(s) = srcs.iter_mut().find(|s| s.id == *sel_id) {
@@ -761,7 +841,7 @@ impl<'a> StudioTabViewer<'a> {
                 }
                 ui.close_menu();
             }
-            if ui.button("Rotate 90Ã‚Â° CCW").clicked() {
+            if ui.button("Rotate 90° CCW").clicked() {
                 *self.trigger_snapshot_undo = true;
                 if let Some(srcs) = self.project.editable_sources_mut(self.studio_mode) {
                     if let Some(s) = srcs.iter_mut().find(|s| s.id == *sel_id) {
@@ -772,7 +852,7 @@ impl<'a> StudioTabViewer<'a> {
                 }
                 ui.close_menu();
             }
-            if ui.button("Rotate 180Ã‚Â°").clicked() {
+            if ui.button("Rotate 180°").clicked() {
                 *self.trigger_snapshot_undo = true;
                 if let Some(srcs) = self.project.editable_sources_mut(self.studio_mode) {
                     if let Some(s) = srcs.iter_mut().find(|s| s.id == *sel_id) {
@@ -1248,167 +1328,6 @@ impl<'a> StudioTabViewer<'a> {
         });
     }
 
-    /// Renders single Program monitor in Normal Mode (OBS default).
-    fn ui_normal_mode_monitor(&mut self, ui: &mut Ui) {
-        let active_name = self
-            .project
-            .active_scene_id
-            .clone()
-            .unwrap_or_else(|| "None".to_string());
-
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                if self.is_streaming || self.is_recording {
-                    ui.colored_label(RED_LIVE, format!("{} - ON AIR", active_name));
-                } else {
-                    ui.colored_label(TEXT, &active_name);
-                }
-            });
-
-            let avail_w = ui.available_width().max(160.0);
-            let avail_h = (ui.available_height() - 28.0).max(90.0);
-            let (monitor_w, monitor_h) = if avail_w * 9.0 / 16.0 <= avail_h {
-                (avail_w, avail_w * 9.0 / 16.0)
-            } else {
-                (avail_h * 16.0 / 9.0, avail_h)
-            };
-
-            let x_pad = ((avail_w - monitor_w) * 0.5).max(0.0);
-            ui.horizontal(|ui| {
-                if x_pad > 0.0 {
-                    ui.add_space(x_pad);
-                }
-                ui.vertical(|ui| {
-                    let (rect, _response) =
-                        ui.allocate_exact_size(vec2(monitor_w, monitor_h), Sense::hover());
-                    let border_color = if self.is_streaming || self.is_recording {
-                        RED_LIVE
-                    } else {
-                        ACCENT
-                    };
-                    crate::theme::paint_checkerboard(ui.painter(), rect, 16.0);
-                    if let Some(tex_id) = self.program_texture_id {
-                        ui.painter().image(
-                            tex_id,
-                            rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            crate::theme::TINT_NONE,
-                        );
-                    } else {
-                        ui.painter().text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            &active_name,
-                            FontId::proportional(20.0),
-                            TEXT_MUTED,
-                        );
-                    }
-
-                    // Interactive on-canvas Transform Gizmo for Program Monitor
-                    let mut gizmo_items = Vec::new();
-                    for src in self.project.editable_sources(self.studio_mode) {
-                        gizmo_items.push(TransformGizmoItem {
-                            id: src.id.clone(),
-                            name: src.name.clone(),
-                            center_x: src.x + src.width * 0.5,
-                            center_y: src.y + src.height * 0.5,
-                            width: src.width,
-                            height: src.height,
-                            rotation_degrees: src.rotation,
-                            locked: src.locked,
-                            visible: src.visible,
-                        });
-                    }
-
-                    let selected_ids = if let Some(ref sel_id) = *self.selected_source_id {
-                        vec![sel_id.clone()]
-                    } else {
-                        Vec::new()
-                    };
-
-                    let canvas_w = (self.project.settings.video.base_width as f32).max(1.0);
-                    let canvas_h = (self.project.settings.video.base_height as f32).max(1.0);
-                    let canvas_size = vec2(canvas_w, canvas_h);
-                    let zoom = rect.width() / canvas_size.x;
-
-                    let (canvas_response, events) =
-                        self.live_gizmo_state.draw_and_interact_with_response(
-                            ui,
-                            rect,
-                            canvas_size,
-                            egui::Vec2::ZERO,
-                            zoom,
-                            &gizmo_items,
-                            &selected_ids,
-                        );
-
-                    for event in events {
-                        match event {
-                            TransformGizmoEvent::SelectOnly(id) => {
-                                *self.selected_source_id = Some(id);
-                            }
-                            TransformGizmoEvent::ToggleSelect(id) => {
-                                if self.selected_source_id.as_deref() == Some(&id) {
-                                    *self.selected_source_id = None;
-                                } else {
-                                    *self.selected_source_id = Some(id);
-                                }
-                            }
-                            TransformGizmoEvent::SelectMultiple(ids) => {
-                                if let Some(first) = ids.first() {
-                                    *self.selected_source_id = Some(first.clone());
-                                }
-                            }
-                            TransformGizmoEvent::DeselectAll => {
-                                *self.selected_source_id = None;
-                            }
-                            TransformGizmoEvent::DragStarted => {
-                                *self.trigger_snapshot_undo = true;
-                            }
-                            TransformGizmoEvent::Transformed {
-                                id,
-                                center_x,
-                                center_y,
-                                width,
-                                height,
-                                rotation_degrees,
-                            } => {
-                                if let Some(sources) =
-                                    self.project.editable_sources_mut(self.studio_mode)
-                                {
-                                    if let Some(src) = sources.iter_mut().find(|s| s.id == id) {
-                                        src.x = center_x - width * 0.5;
-                                        src.y = center_y - height * 0.5;
-                                        src.width = width;
-                                        src.height = height;
-                                        src.rotation = rotation_degrees;
-                                        *self.trigger_transform_source = Some((
-                                            src.id.clone(),
-                                            src.x,
-                                            src.y,
-                                            src.width,
-                                            src.height,
-                                            src.rotation,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    self.render_canvas_context_menu(&canvas_response);
-
-                    ui.painter().rect_stroke(
-                        rect,
-                        CornerRadius::same(CORNER_RADIUS as u8),
-                        Stroke::new(BORDER_WIDTH, border_color),
-                        StrokeKind::Inside,
-                    );
-                });
-            });
-        });
-    }
-
     /// Renders Scenes list with Add, Duplicate, Remove, and Switch operations.
     fn ui_scenes(&mut self, ui: &mut Ui) {
         if !self.studio_mode {
@@ -1473,14 +1392,23 @@ impl<'a> StudioTabViewer<'a> {
 
         if let Some(sel_rename_id) = self.rename_scene_id.clone() {
             ui.horizontal(|ui| {
-                ui.label("Name:");
-                ui.text_edit_singleline(self.rename_scene_buffer);
-                if ui.button("Save").clicked() {
-                    *self.trigger_rename_scene =
-                        Some((sel_rename_id.clone(), self.rename_scene_buffer.clone()));
-                    *self.rename_scene_id = None;
+                let edit = ui.add(
+                    egui::TextEdit::singleline(self.rename_scene_buffer)
+                        .hint_text("Scene name")
+                        .desired_width(ui.available_width() - 70.0),
+                );
+                if !edit.has_focus() && !edit.lost_focus() {
+                    edit.request_focus();
                 }
-                if ui.button("Cancel").clicked() {
+                let name = self.rename_scene_buffer.trim().to_string();
+                let commit = (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    || ui
+                        .add_enabled(!name.is_empty(), egui::Button::new("Save"))
+                        .clicked();
+                if commit && !name.is_empty() {
+                    *self.trigger_rename_scene = Some((sel_rename_id.clone(), name));
+                    *self.rename_scene_id = None;
+                } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     *self.rename_scene_id = None;
                 }
             });
@@ -1497,7 +1425,7 @@ impl<'a> StudioTabViewer<'a> {
             if self.project.scenes.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(24.0);
-                    ui.colored_label(TEXT_MUTED, "No scenes yet Ã¢â‚¬â€ click + Add Scene");
+                    ui.colored_label(TEXT_MUTED, "No scenes yet. Click + to add one.");
                 });
             } else {
                 for scene in &self.project.scenes {
@@ -1505,61 +1433,110 @@ impl<'a> StudioTabViewer<'a> {
                     let is_active = self.project.active_scene_id.as_deref() == Some(&scene.id);
                     let is_preview = self.project.preview_scene_id.as_deref() == Some(&scene.id);
 
-                    let label_text = if self.studio_mode {
-                        format!(
-                            "{} ({}){}{}",
-                            scene.name,
-                            scene.sources.len(),
-                            if is_active { " [LIVE]" } else { "" },
-                            if is_preview { " [PRV]" } else { "" }
-                        )
-                    } else {
-                        format!(
-                            "{} ({}){}",
-                            scene.name,
-                            scene.sources.len(),
-                            if is_active { " [LIVE]" } else { "" }
-                        )
-                    };
-
+                    let index = self
+                        .project
+                        .scenes
+                        .iter()
+                        .position(|s| s.id == scene.id)
+                        .unwrap_or(0);
                     let row_w = ui.available_width();
-                    let (row_rect, response) =
-                        ui.allocate_exact_size(egui::vec2(row_w, ROW_HEIGHT_LIST), Sense::click());
-
-                    let is_hovered = response.hovered();
-                    let bg_color = if is_selected {
-                        ACCENT
-                    } else if is_hovered {
+                    let (row_rect, response) = ui.allocate_exact_size(
+                        egui::vec2(row_w, ROW_HEIGHT_LIST + 2.0),
+                        Sense::click(),
+                    );
+                    let painter = ui.painter();
+                    let bg = if is_selected {
+                        crate::theme::ACCENT_SOFT
+                    } else if response.hovered() {
                         SURFACE_2
                     } else {
                         TRANSPARENT
                     };
-
-                    if bg_color != TRANSPARENT {
-                        ui.painter().rect_filled(
-                            row_rect,
-                            CornerRadius::same(CORNER_RADIUS as u8),
-                            bg_color,
+                    if bg != TRANSPARENT {
+                        painter.rect_filled(row_rect, CornerRadius::same(CORNER_RADIUS as u8), bg);
+                    }
+                    let tally = if is_active {
+                        Some(RED_LIVE)
+                    } else if self.studio_mode && is_preview {
+                        Some(GREEN_OK)
+                    } else {
+                        None
+                    };
+                    if let Some(c) = tally {
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                row_rect.min + vec2(0.0, 6.0),
+                                vec2(3.0, row_rect.height() - 12.0),
+                            ),
+                            CornerRadius::same(2),
+                            c,
                         );
                     }
-
-                    let text_color = if is_selected {
-                        TEXT
-                    } else if is_active {
-                        ACCENT
-                    } else {
-                        TEXT
-                    };
-
-                    let font_id = egui::TextStyle::Body.resolve(ui.style());
-                    let text_pos = egui::pos2(row_rect.min.x + 8.0, row_rect.center().y);
-                    ui.painter().text(
-                        text_pos,
-                        egui::Align2::LEFT_CENTER,
-                        &label_text,
-                        font_id,
-                        text_color,
+                    painter.text(
+                        egui::pos2(row_rect.min.x + 12.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("{}", index + 1),
+                        crate::theme::strong(11.0),
+                        TEXT_FAINT,
                     );
+                    let name_max = row_rect.width() - 90.0;
+                    let galley = painter.layout(
+                        scene.name.clone(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        TEXT,
+                        name_max.max(40.0),
+                    );
+                    let name_galley = if galley.rows.len() > 1 {
+                        painter.layout_no_wrap(
+                            format!("{}…", scene.name.chars().take(18).collect::<String>()),
+                            egui::TextStyle::Body.resolve(ui.style()),
+                            TEXT,
+                        )
+                    } else {
+                        galley
+                    };
+                    painter.galley(
+                        egui::pos2(
+                            row_rect.min.x + 30.0,
+                            row_rect.center().y - name_galley.size().y / 2.0,
+                        ),
+                        name_galley,
+                        TEXT,
+                    );
+                    let (tag, tag_color) = if is_active {
+                        (Some("LIVE"), RED_LIVE)
+                    } else if self.studio_mode && is_preview {
+                        (Some("PVW"), GREEN_OK)
+                    } else {
+                        (None, TEXT_FAINT)
+                    };
+                    match tag {
+                        Some(t) => {
+                            let g = painter.layout_no_wrap(
+                                t.to_string(),
+                                crate::theme::strong(9.5),
+                                TEXT,
+                            );
+                            let r = egui::Rect::from_min_size(
+                                egui::pos2(
+                                    row_rect.max.x - g.size().x - 20.0,
+                                    row_rect.center().y - g.size().y / 2.0 - 3.0,
+                                ),
+                                g.size() + vec2(12.0, 6.0),
+                            );
+                            painter.rect_filled(r, CornerRadius::same(8), tag_color);
+                            painter.galley(r.min + vec2(6.0, 3.0), g, TEXT);
+                        }
+                        None => {
+                            painter.text(
+                                egui::pos2(row_rect.max.x - 12.0, row_rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                format!("{}", scene.sources.len()),
+                                egui::FontId::proportional(11.0),
+                                tag_color,
+                            );
+                        }
+                    }
                     if response.clicked() {
                         if self.studio_mode {
                             scene_clicked = Some((scene.id.clone(), scene.sources.clone()));
@@ -1863,7 +1840,7 @@ impl<'a> StudioTabViewer<'a> {
                 ui.add_space(24.0);
                 ui.colored_label(
                     TEXT_MUTED,
-                    "No sources yet Ã¢â‚¬â€ click + Add Source or drag media here",
+                    "No sources yet. Click + or drop a media file here.",
                 );
             });
         }
@@ -1881,6 +1858,7 @@ impl<'a> StudioTabViewer<'a> {
                 let src_name = sources[src_idx].name.clone();
                 let src_visible = sources[src_idx].visible;
                 let src_locked = sources[src_idx].locked;
+                let src_kind = sources[src_idx].kind;
                 let is_sel = self.selected_source_id.as_deref() == Some(&src_id);
                 let is_dragged = dragging_source_id.as_deref() == Some(&src_id);
 
@@ -1891,11 +1869,7 @@ impl<'a> StudioTabViewer<'a> {
                 let bg_color = if is_dragged {
                     SURFACE_2
                 } else if is_sel {
-                    if src_visible {
-                        ACCENT
-                    } else {
-                        ACCENT.linear_multiply(0.7)
-                    }
+                    crate::theme::ACCENT_SOFT
                 } else if is_hovered {
                     SURFACE_2
                 } else {
@@ -1970,6 +1944,15 @@ impl<'a> StudioTabViewer<'a> {
                     *self.selected_source_id = Some(src_id.clone());
                 }
 
+                child_ui.add_space(2.0);
+                let (icon_rect, _) = child_ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                paint_lucide_icon(
+                    child_ui.painter(),
+                    source_kind_icon(src_kind),
+                    icon_rect,
+                    Stroke::new(1.5_f32, if is_sel { ACCENT } else { TEXT_MUTED }),
+                );
+                child_ui.add_space(2.0);
                 child_ui.add(
                     egui::Label::new(egui::RichText::new(&src_name).color(text_color)).truncate(),
                 );
@@ -2380,150 +2363,214 @@ impl<'a> StudioTabViewer<'a> {
         }
     }
 
-    /// Renders live transition controls (kind, duration, trigger).
+    /// Transition picker and duration.
     fn ui_transitions(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.label("Active Transition");
-                egui::ComboBox::from_label("")
-                    .selected_text(self.active_transition_kind.as_str())
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(self.active_transition_kind, "Cut".into(), "Cut");
-                        ui.selectable_value(
-                            self.active_transition_kind,
-                            "Fade".into(),
-                            "Fade (Dissolve)",
-                        );
-                        ui.selectable_value(
-                            self.active_transition_kind,
-                            "Slide".into(),
-                            "Slide (Left-to-Right)",
-                        );
-                        ui.selectable_value(
-                            self.active_transition_kind,
-                            "Wipe".into(),
-                            "Wipe (Horizontal Soft)",
-                        );
-                        ui.selectable_value(
-                            self.active_transition_kind,
-                            "Stinger".into(),
-                            "Stinger Video (.arx)",
-                        );
-                    });
-
-                ui.add_space(GRID_UNIT);
-                ui.label("Duration (ms)");
-                ui.add(egui::Slider::new(self.transition_duration_ms, 50..=2000).suffix(" ms"));
-
-                ui.add_space(GRID_UNIT);
-                if Button::new("Trigger Transition (Auto)")
-                    .secondary()
-                    .full_width()
-                    .show(ui)
-                    .clicked()
-                {
-                    *self.trigger_auto = true;
-                }
+            crate::theme::section_label(ui, "Transition");
+            ui.add_space(4.0);
+            let kinds = ["Cut", "Fade", "Dip to Black", "Slide", "Wipe"];
+            let w = (ui.available_width() - 6.0) / 2.0;
+            for row in kinds.chunks(2) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for kind in row {
+                        let selected = self.active_transition_kind.as_str() == *kind;
+                        if Button::new(*kind)
+                            .secondary()
+                            .selected(selected)
+                            .width(w)
+                            .show(ui)
+                            .clicked()
+                        {
+                            *self.active_transition_kind = kind.to_string();
+                        }
+                    }
+                });
+                ui.add_space(2.0);
+            }
+            ui.add_space(8.0);
+            ui.add_enabled_ui(self.active_transition_kind.as_str() != "Cut", |ui| {
+                crate::theme::section_label(ui, "Duration");
+                ui.add_space(2.0);
+                ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
+                ui.add(egui::Slider::new(self.transition_duration_ms, 100..=2000).suffix(" ms"));
             });
+            ui.add_space(10.0);
+            if Button::new(if self.studio_mode {
+                "Transition to Preview"
+            } else {
+                "Enable Studio Mode to preview"
+            })
+            .primary()
+            .enabled(self.studio_mode)
+            .full_width()
+            .show(ui)
+            .clicked()
+            {
+                *self.trigger_auto = true;
+            }
         });
     }
 
-    /// Renders streaming and recording toggles and real-time broadcast statistics.
+    /// Go Live / Record controls, live output telemetry and studio mode toggle.
     fn ui_stream_controls(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.vertical(|ui| {
-                // Stream button: Primary action when idle, Danger when streaming
-                let stream_text = if self.is_streaming {
-                    "STOP STREAMING"
-                } else {
-                    "START STREAMING"
-                };
-                let stream_btn = if self.is_streaming {
-                    Button::new(stream_text).danger().full_width().show(ui)
-                } else {
-                    Button::new(stream_text).primary().full_width().show(ui)
-                };
-                if stream_btn.clicked() {
-                    *self.trigger_toggle_stream = true;
-                }
+            let info = &self.output_info;
+            let stream_label = match info.stream_elapsed {
+                Some(t) => format!("End Stream · {}", crate::outputs::format_hms(t)),
+                None => "Go Live".to_string(),
+            };
+            let stream_btn = Button::new(stream_label)
+                .icon(IconKind::Radio)
+                .height(38.0)
+                .full_width();
+            let stream_btn = if self.is_streaming {
+                stream_btn.danger()
+            } else {
+                stream_btn.primary()
+            };
+            if stream_btn.show(ui).clicked() {
+                *self.trigger_toggle_stream = true;
+            }
+            ui.add_space(6.0);
+            let rec_label = match info.record_elapsed {
+                Some(t) => format!("Stop Recording · {}", crate::outputs::format_hms(t)),
+                None => "Start Recording".to_string(),
+            };
+            let rec_btn = Button::new(rec_label)
+                .icon(IconKind::Record)
+                .height(38.0)
+                .full_width();
+            let rec_btn = if self.is_recording {
+                rec_btn.danger()
+            } else {
+                rec_btn.secondary()
+            };
+            if rec_btn.show(ui).clicked() {
+                *self.trigger_toggle_record = true;
+            }
 
-                ui.add_space(GRID_UNIT);
-
-                // Record button: Secondary action when idle, Danger when recording
-                let record_text = if self.is_recording {
-                    "STOP RECORDING"
-                } else {
-                    "START RECORDING"
-                };
-                let record_btn = if self.is_recording {
-                    Button::new(record_text).danger().full_width().show(ui)
-                } else {
-                    Button::new(record_text).secondary().full_width().show(ui)
-                };
-                if record_btn.clicked() {
-                    *self.trigger_toggle_record = true;
-                }
-
-                ui.add_space(GRID_UNIT);
-
-                // Studio Mode toggle button (OBS Parity)
-                let studio_mode_text = if self.studio_mode {
-                    "Studio Mode (Active)"
-                } else {
-                    "Studio Mode"
-                };
-                let studio_mode_btn = Button::new(studio_mode_text)
-                    .secondary()
-                    .selected(self.studio_mode)
-                    .full_width()
-                    .tooltip(
-                        "Toggle between Normal Mode (single monitor) and Studio Mode (Preview / Program split)",
-                    )
-                    .show(ui);
-                if studio_mode_btn.clicked() {
-                    *self.trigger_toggle_studio_mode = true;
-                }
-
-                ui.add_space(GRID_UNIT);
-                ui.separator();
-                ui.add_space(GRID_UNIT);
-
-                // Real-Time Output Statistics with fixed-width label column and tabular monospace numerals
-                let mut render_stat_row = |label: &str, val: String, val_color: egui::Color32| {
-                    ui.horizontal(|ui| {
-                        ui.allocate_ui_with_layout(
-                            vec2(72.0, 20.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.colored_label(TEXT_MUTED, label);
-                            },
-                        );
-                        ui.label(egui::RichText::new(val).color(val_color).monospace());
+            ui.add_space(12.0);
+            crate::theme::section_label(ui, "Output");
+            ui.add_space(4.0);
+            let row = |ui: &mut Ui, label: &str, value: String, color: egui::Color32| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(label).color(TEXT_MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(value).color(color));
                     });
-                };
-
-                let (status_text, status_color) = if self.is_streaming {
-                    ("LIVE".to_string(), RED_LIVE)
+                });
+            };
+            let stream_state = if self.is_streaming {
+                (format!("Live · {}", info.service), RED_LIVE)
+            } else {
+                ("Offline".to_string(), TEXT_MUTED)
+            };
+            row(ui, "Stream", stream_state.0, stream_state.1);
+            row(
+                ui,
+                "Recording",
+                if self.is_recording {
+                    "Recording".into()
                 } else {
-                    ("OFFLINE".to_string(), TEXT)
-                };
-                render_stat_row("Status:", status_text, status_color);
-
-                render_stat_row("FPS:", format!("{:.1}", self.fps), TEXT);
-
-                let drop_color = if self.dropped_percent > 0.1 {
-                    AMBER_WARN
+                    "Off".into()
+                },
+                if self.is_recording {
+                    RED_LIVE
                 } else {
-                    TEXT
-                };
-                render_stat_row("Dropped:", format!("{:.2}%", self.dropped_percent), drop_color);
+                    TEXT_MUTED
+                },
+            );
+            if let Some(st) = &info.stats {
+                row(ui, "Bitrate", format!("{:.0} kb/s", st.bitrate_kbps), TEXT);
+                row(
+                    ui,
+                    "Encoder",
+                    format!("{:.0} fps · {:.2}×", st.encode_fps, st.speed),
+                    TEXT,
+                );
+                let dropped = st.dropped_percent();
+                row(
+                    ui,
+                    "Dropped",
+                    format!("{} ({:.1}%)", st.dropped_frames, dropped),
+                    if dropped > 1.0 { AMBER_WARN } else { TEXT },
+                );
+            } else {
+                row(ui, "Encoder", info.encoder.clone(), TEXT_MUTED);
+            }
+            if let Some(path) = &info.last_recording {
+                ui.add_space(4.0);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Last file").color(TEXT_MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .link(egui::RichText::new(name).size(11.5))
+                            .on_hover_text("Show in file manager")
+                            .clicked()
+                        {
+                            if let Some(dir) = path.parent() {
+                                let _ = crate::chrome::open_in_file_manager(dir);
+                            }
+                        }
+                    });
+                });
+            }
 
-                render_stat_row("Bitrate:", format!("{} kbps", self.bitrate_kbps), TEXT);
-
-                render_stat_row("Duration:", self.stream_time.clone(), TEXT);
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Studio Mode").color(TEXT));
+                    ui.label(
+                        egui::RichText::new("Edit in Preview, take to Program")
+                            .size(11.0)
+                            .color(TEXT_FAINT),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if toggle_switch(ui, self.studio_mode).clicked() {
+                        *self.trigger_toggle_studio_mode = true;
+                    }
+                });
             });
         });
     }
+}
+
+/// Live output information shown in the Output panel.
+#[derive(Debug, Clone, Default)]
+pub struct OutputPanelInfo {
+    pub stream_elapsed: Option<std::time::Duration>,
+    pub record_elapsed: Option<std::time::Duration>,
+    pub stats: Option<zeno_output::SessionStats>,
+    pub last_recording: Option<std::path::PathBuf>,
+    pub service: String,
+    pub encoder: String,
+}
+
+/// An iOS-style on/off switch. Returns the click response; the caller flips the state.
+pub fn toggle_switch(ui: &mut Ui, on: bool) -> egui::Response {
+    let size = vec2(34.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let t = ui.ctx().animate_bool(resp.id, on);
+    let bg = if on {
+        ACCENT
+    } else if resp.hovered() {
+        crate::theme::BORDER_STRONG
+    } else {
+        SURFACE_3
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
+    let x = egui::lerp(rect.min.x + 10.0..=rect.max.x - 10.0, t);
+    ui.painter()
+        .circle_filled(egui::pos2(x, rect.center().y), 7.0, TEXT);
+    resp
 }
 
 /// Converts linear volume [0.0..] to dBFS decibels.

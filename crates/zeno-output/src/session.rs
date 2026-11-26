@@ -381,14 +381,21 @@ pub fn find_ffmpeg() -> Option<String> {
             candidates.push("ffmpeg".into());
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(dir) = exe.parent() {
-                    let bundled = dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+                    let bundled = dir.join(if cfg!(windows) {
+                        "ffmpeg.exe"
+                    } else {
+                        "ffmpeg"
+                    });
                     candidates.push(bundled.to_string_lossy().into_owned());
                 }
             }
             #[cfg(windows)]
             candidates.push(r"C:\ffmpeg\bin\ffmpeg.exe".into());
             #[cfg(target_os = "macos")]
-            candidates.extend(["/opt/homebrew/bin/ffmpeg".into(), "/usr/local/bin/ffmpeg".into()]);
+            candidates.extend([
+                "/opt/homebrew/bin/ffmpeg".into(),
+                "/usr/local/bin/ffmpeg".into(),
+            ]);
 
             candidates.into_iter().find(|c| {
                 create_hidden_command(c)
@@ -418,14 +425,30 @@ pub fn build_ffmpeg_args(cfg: &SessionConfig, audio_port: u16) -> Vec<String> {
     // Input 0: raw RGBA program frames on stdin.
     let size = format!("{}x{}", cfg.width, cfg.height);
     let fps = cfg.fps.to_string();
-    push(&["-thread_queue_size", "64", "-f", "rawvideo", "-pix_fmt", "rgba"]);
+    push(&[
+        "-thread_queue_size",
+        "64",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+    ]);
     push(&["-video_size", &size, "-framerate", &fps, "-i", "pipe:0"]);
 
     // Input 1: raw f32 PCM over loopback TCP.
     let sr = cfg.audio.sample_rate.to_string();
     let ch = cfg.audio.channels.to_string();
     let audio_url = format!("tcp://127.0.0.1:{audio_port}");
-    push(&["-thread_queue_size", "1024", "-f", "f32le", "-ar", &sr, "-ac", &ch]);
+    push(&[
+        "-thread_queue_size",
+        "1024",
+        "-f",
+        "f32le",
+        "-ar",
+        &sr,
+        "-ac",
+        &ch,
+    ]);
     push(&["-i", &audio_url]);
     push(&["-map", "0:v:0", "-map", "1:a:0"]);
 
@@ -477,7 +500,14 @@ pub fn build_ffmpeg_args(cfg: &SessionConfig, audio_port: u16) -> Vec<String> {
         "yuv420p"
     };
     push(&["-g", &gop, "-bf", "0", "-pix_fmt", pix_fmt]);
-    push(&["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
+    push(&[
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+    ]);
     push(&["-color_range", "tv", "-fps_mode", "cfr"]);
 
     // Audio encoder.
@@ -658,7 +688,11 @@ fn video_writer(mut stdin: ChildStdin, shared: &Shared, epoch: &OnceLock<Instant
         if let Some(t) = epoch.get() {
             break *t;
         }
-        let frame = shared.latest_frame.lock().clone().unwrap_or_else(|| black.clone());
+        let frame = shared
+            .latest_frame
+            .lock()
+            .clone()
+            .unwrap_or_else(|| black.clone());
         if stdin.write_all(&frame).is_err() {
             if !shared.stop.load(Ordering::SeqCst) {
                 shared.fail(shared.failure_reason("Encoder rejected the video feed"));
@@ -692,7 +726,11 @@ fn video_writer(mut stdin: ChildStdin, shared: &Shared, epoch: &OnceLock<Instant
             shared.skipped_frames.fetch_add(skip, Ordering::Relaxed);
             index += skip;
         }
-        let frame = shared.latest_frame.lock().clone().unwrap_or_else(|| black.clone());
+        let frame = shared
+            .latest_frame
+            .lock()
+            .clone()
+            .unwrap_or_else(|| black.clone());
         if stdin.write_all(&frame).is_err() {
             if !shared.stop.load(Ordering::SeqCst) {
                 shared.fail(shared.failure_reason("Encoder rejected the video feed"));

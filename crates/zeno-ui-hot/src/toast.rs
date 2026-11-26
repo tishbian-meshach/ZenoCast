@@ -90,7 +90,8 @@ impl Toasts {
 
     /// Draws the toast stack anchored above the status bar.
     pub fn show(&mut self, ctx: &egui::Context) {
-        self.items.retain(|t| t.created.elapsed() < t.level.lifetime());
+        self.items
+            .retain(|t| t.created.elapsed() < t.level.lifetime());
         if self.items.is_empty() {
             return;
         }
@@ -116,7 +117,8 @@ impl Toasts {
                                     egui::vec2(8.0, 16.0),
                                     egui::Sense::hover(),
                                 );
-                                ui.painter().circle_filled(dot.center(), 4.0, t.level.color());
+                                ui.painter()
+                                    .circle_filled(dot.center(), 4.0, t.level.color());
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new(&t.title).color(theme::TEXT).strong());
                                     if let Some(body) = &t.body {

@@ -36,5 +36,9 @@ pub fn test_unreachable_server_surfaces_an_error() {
     }
     assert!(!app.is_streaming, "A dead server must end the stream");
     let toast = app.toasts.latest().expect("failure must be reported");
-    assert!(!toast.body.clone().unwrap_or_default().contains("secret-key"));
+    assert!(!toast
+        .body
+        .clone()
+        .unwrap_or_default()
+        .contains("secret-key"));
 }

@@ -1,55 +1,87 @@
-//! Strict Design Token Theme for Zenocast.
+//! Zenocast design tokens and egui theme.
 //!
-//! Visual design guidelines (Section 7):
-//! - Minimal, flat, professional broadcast style. No gradients, glassmorphism, or drop shadows.
-//! - Flat neutral surfaces, high-contrast text, accent for selections, red for Live/Record, amber for warnings.
-//! - 8px grid, 1px solid borders, corner radius 4 to 6px.
-//! - Row height 28px in lists, 32px for buttons.
+//! A calm, near-neutral dark interface built for long live shows: low-contrast chrome so the
+//! monitors carry the colour, one indigo accent for selection and focus, and the broadcast
+//! tally convention for state (green = preview, red = program / on air, amber = warning).
 //!
-//! CRITICAL: All UI colors are defined in this module. No other file in `zeno-ui`
-//! may declare color literals.
+//! All UI colours live in this module; other files reference these tokens.
 
-use egui::{Color32, CornerRadius, Margin, Stroke, Style, Visuals};
+use egui::{
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, Style,
+    TextStyle, Visuals,
+};
 
-// Surface Neutral Palette
-pub const SURFACE_0: Color32 = Color32::from_rgb(0x0E, 0x0F, 0x11);
-pub const SURFACE_1: Color32 = Color32::from_rgb(0x15, 0x17, 0x1A);
-pub const SURFACE_2: Color32 = Color32::from_rgb(0x1D, 0x20, 0x24);
-pub const SURFACE_3: Color32 = Color32::from_rgb(0x27, 0x2B, 0x30);
+// ── Surfaces (darkest → lightest) ───────────────────────────────────────────────
+/// App backdrop, gutters between docked panels, monitor wells.
+pub const SURFACE_0: Color32 = Color32::from_rgb(0x0B, 0x0C, 0x0E);
+/// Panel background.
+pub const SURFACE_1: Color32 = Color32::from_rgb(0x14, 0x15, 0x18);
+/// Raised controls: inputs, buttons, list rows on hover.
+pub const SURFACE_2: Color32 = Color32::from_rgb(0x1C, 0x1E, 0x22);
+/// Hover / pressed controls.
+pub const SURFACE_3: Color32 = Color32::from_rgb(0x26, 0x28, 0x2E);
 
-// Text Palette
-pub const TEXT: Color32 = Color32::from_rgb(0xE7, 0xE9, 0xEC);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8E, 0x95, 0x9D);
+/// Hairline borders.
+pub const BORDER: Color32 = Color32::from_rgb(0x25, 0x27, 0x2D);
+/// Stronger borders (focused inputs, popups).
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x34, 0x37, 0x3F);
 
-// Semantic & Status Palette
-pub const ACCENT: Color32 = Color32::from_rgb(0x4C, 0x8D, 0xFF);
-pub const RED_LIVE: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
-pub const AMBER_WARN: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
+// ── Text ──────────────────────────────────────────────────────────────────────
+pub const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEB);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8B, 0x91, 0x9B);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5B, 0x61, 0x6B);
 
-// Flat Utility Tokens (raw unmultiplied for texture passes & transparent fills)
+// ── Semantic ──────────────────────────────────────────────────────────────────
+/// Selection, focus and primary actions.
+pub const ACCENT: Color32 = Color32::from_rgb(0x6D, 0x72, 0xF6);
+/// Accent tint for selected rows.
+pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0x24, 0x26, 0x4A);
+/// On-air / program tally / recording.
+pub const RED_LIVE: Color32 = Color32::from_rgb(0xEF, 0x44, 0x44);
+/// Preview tally / healthy state.
+pub const GREEN_OK: Color32 = Color32::from_rgb(0x22, 0xC5, 0x5E);
+pub const AMBER_WARN: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
+
+// ── Utility ───────────────────────────────────────────────────────────────────
 pub const TINT_NONE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+/// Monitor well behind the program image (matches what is encoded: opaque black).
+pub const MONITOR_BG: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
+/// Dimming layer behind modal dialogs.
+pub const MODAL_SCRIM: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 130);
 pub const TRANSPARENT: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 0);
+pub const HOVER_OVERLAY: Color32 = Color32::from_rgba_premultiplied(18, 18, 20, 18);
+pub const PRESS_OVERLAY: Color32 = Color32::from_rgba_premultiplied(34, 34, 38, 34);
 
-// Interaction Overlays (translucent highlight overlays adapting to dark surfaces and ACCENT blue rows)
-pub const HOVER_OVERLAY: Color32 = Color32::from_rgba_premultiplied(25, 25, 25, 25);
-pub const PRESS_OVERLAY: Color32 = Color32::from_rgba_premultiplied(50, 50, 50, 50);
-
-// Status indicator alias mapped to standard neutral text
-pub const GREEN_OK: Color32 = Color32::from_rgb(0x3D, 0xD6, 0x8C);
-pub const BORDER: Color32 = SURFACE_3;
-
-// Spacing & Sizing Constants
+// ── Spacing & sizing ──────────────────────────────────────────────────────────
 pub const GRID_UNIT: f32 = 8.0;
 pub const BORDER_WIDTH: f32 = 1.0;
-pub const CORNER_RADIUS: f32 = 4.0;
-pub const ROW_HEIGHT_LIST: f32 = 28.0;
-pub const BUTTON_HEIGHT: f32 = 32.0;
-pub const BUTTON_PADDING_H: f32 = 16.0;
+pub const CORNER_RADIUS: f32 = 6.0;
+pub const ROW_HEIGHT_LIST: f32 = 30.0;
+pub const BUTTON_HEIGHT: f32 = 30.0;
+pub const BUTTON_PADDING_H: f32 = 14.0;
+pub const PANEL_PADDING: f32 = 10.0;
 
-// Shaded lifecycle timeline region tints (flat neutral surfaces with alpha)
-pub const REGION_IN: Color32 = Color32::from_rgba_premultiplied(0x1D, 0x20, 0x24, 70);
-pub const REGION_LOOP: Color32 = Color32::from_rgba_premultiplied(0x27, 0x2B, 0x30, 70);
-pub const REGION_OUT: Color32 = Color32::from_rgba_premultiplied(0x15, 0x17, 0x1A, 70);
+// Timeline lifecycle region tints.
+pub const REGION_IN: Color32 = Color32::from_rgba_premultiplied(0x10, 0x16, 0x10, 60);
+pub const REGION_LOOP: Color32 = Color32::from_rgba_premultiplied(0x14, 0x15, 0x2A, 60);
+pub const REGION_OUT: Color32 = Color32::from_rgba_premultiplied(0x1A, 0x10, 0x10, 60);
+
+/// Font family name of the semibold UI face (headings, buttons, labels that need weight).
+pub const FONT_STRONG: &str = "Inter SemiBold";
+
+thread_local! {
+    /// Whether the current UI thread's context has the custom families loaded.
+    static STRONG_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Proportional semibold font at `size` (falls back to the body face until fonts are loaded).
+pub fn strong(size: f32) -> FontId {
+    if STRONG_READY.with(|r| r.get()) {
+        FontId::new(size, FontFamily::Name(FONT_STRONG.into()))
+    } else {
+        FontId::proportional(size)
+    }
+}
 
 /// Converts a `zeno_core::Color` into an `egui::Color32`.
 pub fn color_to_egui(c: zeno_core::Color) -> Color32 {
@@ -76,118 +108,240 @@ pub fn with_alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
-/// Draws an industry-standard transparency checkerboard pattern inside `rect`.
-/// Alternates between `SURFACE_1` and `SURFACE_2` squares of `cell_size` pixels.
+/// Draws a transparency checkerboard inside `rect`.
 pub fn paint_checkerboard(painter: &egui::Painter, rect: egui::Rect, cell_size: f32) {
     let cell_size = if cell_size <= 0.0 { 16.0 } else { cell_size };
     let clipped = painter.with_clip_rect(rect);
+    clipped.rect_filled(rect, CornerRadius::ZERO, SURFACE_1);
 
-    // Base background
-    clipped.rect_filled(rect, CornerRadius::same(CORNER_RADIUS as u8), SURFACE_1);
-
-    let min_x = rect.min.x;
-    let min_y = rect.min.y;
-    let max_x = rect.max.x;
-    let max_y = rect.max.y;
-
-    let cols = ((max_x - min_x) / cell_size).ceil() as usize;
-    let rows = ((max_y - min_y) / cell_size).ceil() as usize;
-
+    let cols = (rect.width() / cell_size).ceil() as usize;
+    let rows = (rect.height() / cell_size).ceil() as usize;
     for row in 0..rows {
         for col in 0..cols {
             if (row + col) % 2 == 1 {
-                let cell_rect = egui::Rect::from_min_max(
-                    egui::pos2(
-                        (min_x + col as f32 * cell_size).min(max_x),
-                        (min_y + row as f32 * cell_size).min(max_y),
-                    ),
-                    egui::pos2(
-                        (min_x + (col + 1) as f32 * cell_size).min(max_x),
-                        (min_y + (row + 1) as f32 * cell_size).min(max_y),
-                    ),
-                );
-                if cell_rect.width() > 0.0 && cell_rect.height() > 0.0 {
-                    clipped.rect_filled(cell_rect, CornerRadius::ZERO, SURFACE_2);
+                let min = rect.min + egui::vec2(col as f32 * cell_size, row as f32 * cell_size);
+                let cell = egui::Rect::from_min_size(min, egui::vec2(cell_size, cell_size))
+                    .intersect(rect);
+                if cell.width() > 0.0 && cell.height() > 0.0 {
+                    clipped.rect_filled(cell, CornerRadius::ZERO, SURFACE_2);
                 }
             }
         }
     }
 }
 
-/// Applies the Zenocast broadcast production theme to an egui Context.
+/// Installs the bundled Inter typefaces as the UI fonts.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let faces: [(&str, &'static [u8]); 3] = [
+        (
+            "Inter",
+            include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
+        ),
+        (
+            "Inter Medium",
+            include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
+        ),
+        (
+            FONT_STRONG,
+            include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
+        ),
+    ];
+    for (name, bytes) in faces {
+        fonts.font_data.insert(
+            name.to_owned(),
+            std::sync::Arc::new(FontData::from_static(bytes)),
+        );
+    }
+    // Body text uses Inter Medium: the regular weight looks thin on dark backgrounds at 13px.
+    let prop = fonts.families.entry(FontFamily::Proportional).or_default();
+    prop.insert(0, "Inter Medium".to_owned());
+    let fallbacks: Vec<String> = prop.iter().skip(1).cloned().collect();
+    let mut strong_family = vec![FONT_STRONG.to_owned()];
+    strong_family.extend(fallbacks.iter().cloned());
+    fonts
+        .families
+        .insert(FontFamily::Name(FONT_STRONG.into()), strong_family);
+    let mut regular = vec!["Inter".to_owned()];
+    regular.extend(fallbacks);
+    fonts
+        .families
+        .insert(FontFamily::Name("Inter Regular".into()), regular);
+    ctx.set_fonts(fonts);
+}
+
+/// Applies the theme if this context does not have it yet (headless/test contexts).
+/// Returns `false` when they were just installed and only become usable next pass.
+pub fn ensure_fonts(ctx: &egui::Context) -> bool {
+    let has = ctx.fonts(|f| f.families().contains(&FontFamily::Name(FONT_STRONG.into())));
+    if !has {
+        apply_theme(ctx);
+    } else if ctx
+        .style()
+        .text_styles
+        .get(&TextStyle::Heading)
+        .map(|f| &f.family)
+        != Some(&FontFamily::Name(FONT_STRONG.into()))
+    {
+        ctx.style_mut(|s| {
+            s.text_styles.insert(
+                TextStyle::Heading,
+                FontId::new(15.0, FontFamily::Name(FONT_STRONG.into())),
+            );
+        });
+    }
+    STRONG_READY.with(|r| r.set(has));
+    has
+}
+
+/// Applies the Zenocast theme (fonts, visuals, spacing) to an egui context.
 pub fn apply_theme(ctx: &egui::Context) {
-    let mut visuals = Visuals::dark();
+    install_fonts(ctx);
 
-    // Dark flat background surfaces - absolutely no gradients, glassmorphism, or glow
-    visuals.panel_fill = SURFACE_1;
-    visuals.window_fill = SURFACE_1;
-    visuals.faint_bg_color = SURFACE_0;
-    visuals.extreme_bg_color = SURFACE_0;
+    let radius = CornerRadius::same(CORNER_RADIUS as u8);
+    let mut v = Visuals::dark();
+    v.panel_fill = SURFACE_1;
+    v.window_fill = SURFACE_1;
+    v.faint_bg_color = SURFACE_2;
+    v.extreme_bg_color = SURFACE_0;
+    v.code_bg_color = SURFACE_2;
+    v.hyperlink_color = ACCENT;
+    v.warn_fg_color = AMBER_WARN;
+    v.error_fg_color = RED_LIVE;
+    v.window_stroke = Stroke::new(BORDER_WIDTH, BORDER_STRONG);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_shadow = egui::epaint::Shadow {
+        offset: [0, 10],
+        blur: 32,
+        spread: 0,
+        color: Color32::from_black_alpha(140),
+    };
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(120),
+    };
+    v.resize_corner_size = 10.0;
+    v.collapsing_header_frame = false;
+    v.indent_has_left_vline = false;
+    v.striped = false;
+    v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Circle;
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+    v.text_cursor.stroke = Stroke::new(2.0_f32, ACCENT);
 
-    // Strict 1px solid borders, zero decorative shadows
-    visuals.window_stroke = Stroke::new(BORDER_WIDTH, SURFACE_3);
-    visuals.window_shadow = egui::epaint::Shadow::NONE;
-    visuals.popup_shadow = egui::epaint::Shadow::NONE;
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = SURFACE_1;
+    w.noninteractive.weak_bg_fill = SURFACE_1;
+    w.noninteractive.bg_stroke = Stroke::new(BORDER_WIDTH, BORDER);
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MUTED);
+    w.noninteractive.corner_radius = radius;
 
-    // Widgets inactive
-    visuals.widgets.inactive.bg_fill = SURFACE_2;
-    visuals.widgets.inactive.weak_bg_fill = SURFACE_2;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(BORDER_WIDTH, SURFACE_3);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(CORNER_RADIUS as u8);
+    w.inactive.bg_fill = SURFACE_2;
+    w.inactive.weak_bg_fill = SURFACE_2;
+    w.inactive.bg_stroke = Stroke::new(BORDER_WIDTH, BORDER);
+    w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    w.inactive.corner_radius = radius;
+    w.inactive.expansion = 0.0;
 
-    // Widgets hovered
-    visuals.widgets.hovered.bg_fill = SURFACE_3;
-    visuals.widgets.hovered.weak_bg_fill = SURFACE_3;
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(BORDER_WIDTH, ACCENT);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(CORNER_RADIUS as u8);
+    w.hovered.bg_fill = SURFACE_3;
+    w.hovered.weak_bg_fill = SURFACE_3;
+    w.hovered.bg_stroke = Stroke::new(BORDER_WIDTH, BORDER_STRONG);
+    w.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    w.hovered.corner_radius = radius;
+    w.hovered.expansion = 0.0;
 
-    // Widgets active / pressed
-    visuals.widgets.active.bg_fill = ACCENT;
-    visuals.widgets.active.weak_bg_fill = ACCENT;
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, SURFACE_0);
-    visuals.widgets.active.bg_stroke = Stroke::new(BORDER_WIDTH, ACCENT);
-    visuals.widgets.active.corner_radius = CornerRadius::same(CORNER_RADIUS as u8);
+    w.active.bg_fill = SURFACE_3;
+    w.active.weak_bg_fill = SURFACE_3;
+    w.active.bg_stroke = Stroke::new(BORDER_WIDTH, ACCENT);
+    w.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    w.active.corner_radius = radius;
+    w.active.expansion = 0.0;
 
-    // Non-interactive widgets
-    visuals.widgets.noninteractive.bg_fill = SURFACE_1;
-    visuals.widgets.noninteractive.weak_bg_fill = SURFACE_1;
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MUTED);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(BORDER_WIDTH, SURFACE_3);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(CORNER_RADIUS as u8);
+    w.open.bg_fill = SURFACE_3;
+    w.open.weak_bg_fill = SURFACE_3;
+    w.open.bg_stroke = Stroke::new(BORDER_WIDTH, BORDER_STRONG);
+    w.open.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    w.open.corner_radius = radius;
 
-    // Selection
-    visuals.selection.bg_fill = ACCENT;
-    visuals.selection.stroke = Stroke::new(1.0_f32, TEXT);
+    v.selection.bg_fill = with_alpha(ACCENT, 110);
+    v.selection.stroke = Stroke::new(1.0_f32, TEXT);
 
-    ctx.set_visuals(visuals);
+    let mut style = Style {
+        visuals: v,
+        ..Style::default()
+    };
+    let s = &mut style.spacing;
+    s.item_spacing = egui::vec2(8.0, 6.0);
+    s.window_margin = Margin::same(16);
+    s.menu_margin = Margin::same(6);
+    s.button_padding = egui::vec2(12.0, 5.0);
+    s.indent = 16.0;
+    s.interact_size = egui::vec2(40.0, 26.0);
+    s.slider_width = 140.0;
+    s.slider_rail_height = 4.0;
+    s.combo_width = 140.0;
+    s.text_edit_width = 220.0;
+    s.icon_width = 14.0;
+    s.icon_width_inner = 8.0;
+    s.icon_spacing = 6.0;
+    s.tooltip_width = 320.0;
+    s.menu_width = 220.0;
+    s.combo_height = 260.0;
 
-    // Spacing configuration (8px grid)
-    let mut style = Style::default();
-    style.spacing.item_spacing = egui::vec2(GRID_UNIT, GRID_UNIT);
-    style.spacing.window_margin = Margin::same(GRID_UNIT as i8);
-    style.spacing.button_padding = egui::vec2(GRID_UNIT * 1.5, GRID_UNIT * 0.75);
-    style.spacing.indent = GRID_UNIT * 2.0;
-
-    // Subtle broadcast scrollbars matching dark surface palette (never glaring white)
-    let mut scroll = egui::style::ScrollStyle::solid();
-    scroll.bar_width = 4.0;
-    scroll.handle_min_length = 16.0;
+    let mut scroll = egui::style::ScrollStyle::floating();
+    scroll.bar_width = 6.0;
+    scroll.floating_allocated_width = 0.0;
+    scroll.handle_min_length = 24.0;
     scroll.bar_inner_margin = 2.0;
-    scroll.bar_outer_margin = 0.0;
-    scroll.foreground_color = false;
-    style.spacing.scroll = scroll;
+    scroll.bar_outer_margin = 2.0;
+    s.scroll = scroll;
 
-    // Strict typography: Sizes 12, 13, 14, 16px only
     style.text_styles = [
-        (egui::TextStyle::Small, egui::FontId::proportional(12.0)),
-        (egui::TextStyle::Body, egui::FontId::proportional(13.0)),
-        (egui::TextStyle::Button, egui::FontId::proportional(13.0)),
-        (egui::TextStyle::Heading, egui::FontId::proportional(16.0)),
-        (egui::TextStyle::Monospace, egui::FontId::monospace(13.0)),
+        (TextStyle::Small, FontId::proportional(11.0)),
+        (TextStyle::Body, FontId::proportional(13.0)),
+        (TextStyle::Button, FontId::proportional(13.0)),
+        (TextStyle::Heading, FontId::proportional(15.0)),
+        (TextStyle::Monospace, FontId::monospace(12.0)),
     ]
     .into();
-
+    style.interaction.tooltip_delay = 0.35;
+    style.interaction.selectable_labels = false;
+    style.animation_time = 0.12;
     ctx.set_style(style);
+}
+
+/// A rounded "card" frame used for grouped content inside panels.
+pub fn card() -> egui::Frame {
+    egui::Frame::new()
+        .fill(SURFACE_2)
+        .stroke(Stroke::new(BORDER_WIDTH, BORDER))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(10))
+}
+
+/// Small uppercase section caption ("SOURCES", "OUTPUT"…).
+pub fn section_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text.to_uppercase())
+            .font(strong(10.5))
+            .color(TEXT_FAINT)
+            .extra_letter_spacing(0.6),
+    );
+}
+
+/// A pill-shaped status badge (e.g. LIVE, REC) at the current cursor position.
+pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), strong(10.5), fg);
+    let size = galley.size() + egui::vec2(14.0, 6.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same((size.y / 2.0) as u8), bg);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, fg);
+    resp
 }

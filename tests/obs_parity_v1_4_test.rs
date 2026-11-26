@@ -73,7 +73,6 @@ fn create_test_app() -> ZenocastApp {
         ..Default::default()
     };
 
-
     ZenocastApp {
         project,
         project_path: None,
@@ -108,9 +107,6 @@ fn create_test_app() -> ZenocastApp {
         ))),
         master_volume: 1.0,
         master_muted: false,
-        show_open_dialog: false,
-        show_save_as_dialog: false,
-        file_dialog_path: "project.arxproj".to_string(),
         rename_scene_id: None,
         rename_scene_buffer: String::new(),
         live_gizmo_state: zeno_ui::TransformGizmoState::default(),

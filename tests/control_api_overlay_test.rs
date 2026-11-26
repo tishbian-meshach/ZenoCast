@@ -3,7 +3,7 @@
 //! Verifies:
 //! 1. An overlay on the program output is updated through both UI and HTTP/curl API calls.
 //! 2. HTTP REST control API routes (/status, /scenes, /data/set, /data/get, /scene/switch, /overlay/trigger).
-//! 3. Hotkey combinations dispatch correct studio actions.
+//! 3. Mutating endpoints queue validated commands for the studio.
 //! 4. WebSocket upgrade handshake and push events for connected clients.
 
 use std::io::{Read, Write};
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use zeno_compositor::ArxOverlaySource;
-use zeno_control::{ControlServer, ControlState, HotkeyAction, HotkeyCombination, HotkeyManager};
+use zeno_control::{ControlCommand, ControlServer, ControlState};
 use zeno_core::{LayerId, Property};
 use zeno_data::DataStore;
 use zeno_engine::eval::ResolvedContent;
@@ -135,38 +135,47 @@ fn test_overlay_source_updated_via_curl_and_ui() {
     }
 }
 
-/// Tests REST API endpoints: status, scenes, switch, overlay trigger, and streaming controls.
+/// Tests REST API endpoints: status, scenes, validated switching, triggers and output control.
 #[test]
 fn test_rest_api_endpoints() {
     let store = Arc::new(DataStore::new());
     let control_state = ControlState::new(store);
+    // The studio publishes its real scene list and program scene.
+    control_state.publish(
+        "Live Match",
+        vec!["Live Match".into(), "Caster Desk".into()],
+        false,
+        false,
+    );
     let server = ControlServer::bind("127.0.0.1:0", control_state).unwrap();
     let addr = server.local_addr();
 
-    // 1. GET /api/v1/status
     let (status, body) = http_request(addr, "GET", "/api/v1/status", None);
     assert_eq!(status, 200);
     assert!(body.contains(r#""status":"ok""#));
-    assert!(body.contains(r#""version":"0.1.0""#));
+    assert!(body.contains(r#""current_scene":"Live Match""#));
 
-    // 2. GET /api/v1/scenes
     let (status, body) = http_request(addr, "GET", "/api/v1/scenes", None);
     assert_eq!(status, 200);
-    assert!(body.contains("Live Match"));
     assert!(body.contains("Caster Desk"));
 
-    // 3. POST /api/v1/scene/switch
-    let (status, body) = http_request(
+    // Switching to a real scene is queued for the studio.
+    let (status, _) = http_request(
         addr,
         "POST",
         "/api/v1/scene/switch",
         Some(r#"{"scene_name": "Caster Desk"}"#),
     );
     assert_eq!(status, 200);
-    assert!(body.contains(r#""scene":"Caster Desk""#));
-    assert_eq!(*server.state().current_scene.read(), "Caster Desk");
+    // Unknown scenes are rejected.
+    let (status, _) = http_request(
+        addr,
+        "POST",
+        "/api/v1/scene/switch",
+        Some(r#"{"scene_name": "Nope"}"#),
+    );
+    assert_eq!(status, 404);
 
-    // 4. POST /api/v1/overlay/trigger
     let (status, body) = http_request(
         addr,
         "POST",
@@ -175,79 +184,53 @@ fn test_rest_api_endpoints() {
     );
     assert_eq!(status, 200);
     assert!(body.contains(r#""action":"play_in""#));
-    assert_eq!(server.state().overlay_triggers.read().len(), 1);
 
-    // 5. POST /stream/start and /stream/stop
-    let (status, _) = http_request(addr, "POST", "/stream/start", None);
-    assert_eq!(status, 200);
-    assert!(server
-        .state()
-        .is_streaming
-        .load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(
+        http_request(addr, "POST", "/api/v1/stream/start", None).0,
+        200
+    );
+    assert_eq!(http_request(addr, "POST", "/record/stop", None).0, 200);
+    assert_eq!(
+        http_request(
+            addr,
+            "POST",
+            "/api/v1/transition",
+            Some(r#"{"type":"cut"}"#)
+        )
+        .0,
+        200
+    );
 
-    let (status, _) = http_request(addr, "POST", "/stream/stop", None);
-    assert_eq!(status, 200);
+    assert_eq!(
+        server.state().drain_commands(),
+        vec![
+            ControlCommand::SwitchScene("Caster Desk".into()),
+            ControlCommand::OverlayTrigger {
+                overlay_id: "scoreboard_overlay".into(),
+                action: "play_in".into()
+            },
+            ControlCommand::StartStream,
+            ControlCommand::StopRecord,
+            ControlCommand::Cut,
+        ]
+    );
+    // State is only changed by the studio, never by the request itself.
     assert!(!server
         .state()
         .is_streaming
         .load(std::sync::atomic::Ordering::Relaxed));
 }
 
-/// Tests hotkey combination mapping and action dispatching.
 #[test]
-fn test_hotkey_manager_dispatch() {
-    let store = Arc::new(DataStore::new());
-    let control_state = ControlState::new(store);
-    let mut hotkeys = HotkeyManager::new();
-
-    // Map Ctrl+1 to SwitchScene("Live Match") and Ctrl+2 to SwitchScene("Ending")
-    let combo1 = HotkeyCombination::ctrl("1");
-    let combo2 = HotkeyCombination::ctrl("2");
-    hotkeys.bind(
-        combo1.clone(),
-        HotkeyAction::SwitchScene("Live Match".to_string()),
-    );
-    hotkeys.bind(
-        combo2.clone(),
-        HotkeyAction::SwitchScene("Ending".to_string()),
-    );
-
-    // Map F5 to ToggleOverlay
-    let combo_f5 = HotkeyCombination::key_only("F5");
-    hotkeys.bind(
-        combo_f5.clone(),
-        HotkeyAction::TriggerOverlay {
-            overlay_id: "lower_third".to_string(),
-            action: "toggle".to_string(),
-        },
-    );
-
-    // Initial scene
-    *control_state.current_scene.write() = "Starting Soon".to_string();
-
-    // Dispatch Ctrl+1
-    let action1 = hotkeys.dispatch(&combo1, &control_state);
+fn test_bearer_token_is_enforced() {
+    let state = ControlState::new(Arc::new(DataStore::new())).with_auth_token("s3cret");
+    let server = ControlServer::bind("127.0.0.1:0", state).unwrap();
+    let addr = server.local_addr();
+    assert_eq!(http_request(addr, "GET", "/api/v1/status", None).0, 401);
     assert_eq!(
-        action1,
-        Some(HotkeyAction::SwitchScene("Live Match".to_string()))
+        http_request(addr, "GET", "/api/v1/status?token=s3cret", None).0,
+        200
     );
-    assert_eq!(*control_state.current_scene.read(), "Live Match");
-
-    // Dispatch Ctrl+2
-    let action2 = hotkeys.dispatch(&combo2, &control_state);
-    assert_eq!(
-        action2,
-        Some(HotkeyAction::SwitchScene("Ending".to_string()))
-    );
-    assert_eq!(*control_state.current_scene.read(), "Ending");
-
-    // Dispatch F5
-    let action_f5 = hotkeys.dispatch(&combo_f5, &control_state);
-    assert!(matches!(
-        action_f5,
-        Some(HotkeyAction::TriggerOverlay { .. })
-    ));
-    assert_eq!(control_state.overlay_triggers.read().len(), 1);
 }
 
 /// Tests WebSocket RFC 6455 upgrade handshake and real-time push frame encoding.

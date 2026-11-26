@@ -5529,14 +5529,10 @@ dependencies = [
 name = "zeno-control"
 version = "0.1.0"
 dependencies = [
- "global-hotkey",
  "parking_lot",
  "serde",
  "serde_json",
- "tempfile",
- "thiserror 2.0.21",
  "tracing",
- "uuid",
  "zeno-compositor",
  "zeno-core",
  "zeno-data",

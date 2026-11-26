@@ -125,7 +125,10 @@ pub fn stream_ingest_url(settings: &StudioSettings) -> Result<String, String> {
     if server.is_empty() {
         return Err("Set a stream server in Settings → Stream".into());
     }
-    if !(server.starts_with("rtmp://") || server.starts_with("rtmps://") || server.starts_with("srt://")) {
+    if !(server.starts_with("rtmp://")
+        || server.starts_with("rtmps://")
+        || server.starts_with("srt://"))
+    {
         return Err("Stream server must start with rtmp://, rtmps:// or srt://".into());
     }
     if server.starts_with("srt://") {
@@ -149,11 +152,7 @@ pub struct StudioOutputs {
 }
 
 impl StudioOutputs {
-    fn config(
-        settings: &StudioSettings,
-        target: OutputTarget,
-        dims: (u32, u32),
-    ) -> SessionConfig {
+    fn config(settings: &StudioSettings, target: OutputTarget, dims: (u32, u32)) -> SessionConfig {
         SessionConfig {
             target,
             width: dims.0 & !1,
@@ -382,7 +381,10 @@ mod tests {
         s.output.stream_url = "rtmp://live.example.com/app/".into();
         assert!(stream_ingest_url(&s).is_err());
         s.output.stream_key = "abc".into();
-        assert_eq!(stream_ingest_url(&s).unwrap(), "rtmp://live.example.com/app/abc");
+        assert_eq!(
+            stream_ingest_url(&s).unwrap(),
+            "rtmp://live.example.com/app/abc"
+        );
         s.output.stream_url = "http://nope".into();
         assert!(stream_ingest_url(&s).is_err());
     }

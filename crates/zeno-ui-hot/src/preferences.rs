@@ -4,11 +4,37 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Persisted user preferences across sessions.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+///
+/// Machine-specific and secret values live here rather than in the shareable project file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct UserPreferences {
     /// Whether Studio Mode (dual monitors with Preview/Program split) is enabled.
     /// Defaults to false (Normal Mode with single Program monitor, matching OBS Studio).
     pub studio_mode: bool,
+    /// Stream key for the configured service (never written into projects).
+    pub stream_key: String,
+    /// Run the remote control HTTP/WebSocket API.
+    pub remote_api_enabled: bool,
+    /// Port for the remote control API (bound to 127.0.0.1).
+    pub remote_api_port: u16,
+    /// Optional bearer token required by the remote control API.
+    pub remote_api_token: String,
+    /// Project reopened on launch.
+    pub last_project: Option<PathBuf>,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        Self {
+            studio_mode: false,
+            stream_key: String::new(),
+            remote_api_enabled: true,
+            remote_api_port: 4466,
+            remote_api_token: String::new(),
+            last_project: None,
+        }
+    }
 }
 
 /// Returns the configuration file path for user preferences.

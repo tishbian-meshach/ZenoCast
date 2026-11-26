@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::{App, Frame};
-use egui::{vec2, CentralPanel, Context, TopBottomPanel, Window};
+use egui::{vec2, CentralPanel, Context};
 use egui_dock::{DockArea, DockState};
 use tracing::info;
 
-use crate::data_panel::{ui_esports_data_panel, DataPanelState};
+use crate::data_panel::DataPanelState;
 use crate::dock::{create_default_live_layout, StudioTab, StudioTabViewer};
 use crate::editor::{
     ui_assets_panel, ui_canvas, ui_layers_panel, ui_properties_panel, ui_timeline, LeftTab,
@@ -20,7 +20,7 @@ use crate::hotkey_registry::{ActionCategory, ActionId, KeyCombo, RebindTarget};
 use crate::icon::{IconButton, IconKind};
 use crate::project::{Autosaver, Project, SceneDefinition, SourceDefinition};
 use crate::source_dialog::{SourceDialogAction, SourceDialogState};
-use crate::theme::{apply_theme, ACCENT, AMBER_WARN, RED_LIVE, TEXT, TEXT_MUTED};
+use crate::theme::{apply_theme, ACCENT, AMBER_WARN, TEXT_MUTED};
 use crate::transform_gizmo::TransformGizmoState;
 use crate::wizard::FirstRunWizard;
 use zeno_compositor::{
@@ -30,7 +30,7 @@ use zeno_compositor::{
 use zeno_control::ControlState;
 use zeno_core::{SceneId, SourceId};
 use zeno_data::DataStore;
-use zeno_license::{AntiTamperGuard, LicenseClient, LicenseState};
+use zeno_license::{AntiTamperGuard, LicenseClient};
 use zeno_media::{SourceProperties, SourceRegistry};
 
 /// Studio operation modes selectable from the top Mode menu.
@@ -51,7 +51,9 @@ pub enum SettingsTab {
     Video,
     Audio,
     Output,
+    Stream,
     Hotkeys,
+    Remote,
     Licensing,
 }
 
@@ -113,6 +115,22 @@ pub struct ZenocastApp {
     pub t_bar_engaged: bool,
     /// Time of the previous compositor tick (for real transition timing)
     pub last_engine_tick: Option<Instant>,
+    /// Window chrome state (file pickers, confirmations, about box)
+    pub chrome: crate::chrome::ChromeState,
+    /// Performance overlay visibility
+    pub show_performance: bool,
+    /// Borderless fullscreen
+    pub fullscreen: bool,
+    /// Viewport commands queued from code paths without a Context
+    pub pending_viewport_cmds: Vec<egui::ViewportCommand>,
+    /// Per-machine preferences (stream key, remote API, studio mode…)
+    pub prefs: crate::preferences::UserPreferences,
+    /// Settings window transient state
+    pub settings_ui: crate::settings_window::SettingsUiState,
+    /// egui's wgpu renderer (to re-register monitor textures when the canvas changes)
+    pub render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// Remote control HTTP/WebSocket server
+    pub control_server: Option<zeno_control::ControlServer>,
     /// Live recording / streaming sessions
     pub outputs: crate::outputs::StudioOutputs,
     /// Operator notifications
@@ -156,11 +174,8 @@ pub struct ZenocastApp {
     /// Master audio mute toggle
     pub master_muted: bool,
     /// Whether Open Project modal dialog is open
-    pub show_open_dialog: bool,
     /// Whether Save As modal dialog is open
-    pub show_save_as_dialog: bool,
     /// File path buffer for Open / Save As dialogs
-    pub file_dialog_path: String,
     /// Active scene being renamed, if any
     pub rename_scene_id: Option<String>,
     /// Text buffer for scene renaming
@@ -219,7 +234,6 @@ impl ZenocastApp {
         };
         let dock_state = create_default_live_layout();
 
-
         let source_registry = Arc::new(parking_lot::RwLock::new(SourceRegistry::new()));
         let mut compositor_opt = None;
         let mut preview_texture_id = None;
@@ -263,6 +277,7 @@ impl ZenocastApp {
             wgpu_queue = Some(queue);
         }
 
+        let shared_store = Arc::new(DataStore::new());
         let mut app = Self {
             project,
             project_path: None,
@@ -279,6 +294,14 @@ impl ZenocastApp {
                 &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ),
             t_bar_engaged: false,
+            chrome: Default::default(),
+            show_performance: false,
+            fullscreen: false,
+            pending_viewport_cmds: Vec::new(),
+            control_server: None,
+            prefs: Default::default(),
+            settings_ui: Default::default(),
+            render_state: None,
             last_engine_tick: None,
             outputs: Default::default(),
             toasts: Default::default(),
@@ -307,16 +330,10 @@ impl ZenocastApp {
             overlay_editor: OverlayEditor::default(),
             timeline_mode: TimelineMode::DopeSheet,
             data_panel_state: DataPanelState::default(),
-            data_store: Arc::new(DataStore::new()),
-            control_state: {
-                let s = Arc::new(DataStore::new());
-                Arc::new(ControlState::new(s))
-            },
+            data_store: shared_store.clone(),
+            control_state: Arc::new(ControlState::new(shared_store)),
             master_volume: 1.0,
             master_muted: false,
-            show_open_dialog: false,
-            show_save_as_dialog: false,
-            file_dialog_path: "project.arxproj".to_string(),
             rename_scene_id: None,
             rename_scene_buffer: String::new(),
             live_gizmo_state: TransformGizmoState::default(),
@@ -332,7 +349,18 @@ impl ZenocastApp {
             push_to_talk_active: HashMap::new(),
         };
 
+        app.render_state = cc.wgpu_render_state.clone();
+        app.project.settings.output.stream_key = user_prefs.stream_key.clone();
+        app.prefs = user_prefs;
         app.rebuild_live_graph();
+        if let Some(last) = app.prefs.last_project.clone().filter(|p| p.exists()) {
+            if let Err(e) = app.open_project_from_path(last) {
+                tracing::warn!("Could not reopen last project: {}", e);
+            }
+        }
+        app.mark_project_saved();
+        app.restart_control_server();
+        crate::outputs::warm_encoder_probe();
         app.sync_global_hotkeys();
 
         if let Ok(proj_path) = std::env::var("ZENOCAST_DEV_PROJECT") {
@@ -356,6 +384,7 @@ impl ZenocastApp {
 
         let source_registry = Arc::new(parking_lot::RwLock::new(SourceRegistry::new()));
 
+        let shared_store = Arc::new(DataStore::new());
         Self {
             project,
             project_path: None,
@@ -370,6 +399,14 @@ impl ZenocastApp {
             t_bar_progress: 0.0,
             autosaver: Autosaver::new(&std::env::temp_dir().join("zenocast-headless")),
             t_bar_engaged: false,
+            chrome: Default::default(),
+            show_performance: false,
+            fullscreen: false,
+            pending_viewport_cmds: Vec::new(),
+            control_server: None,
+            prefs: Default::default(),
+            settings_ui: Default::default(),
+            render_state: None,
             last_engine_tick: None,
             outputs: Default::default(),
             toasts: Default::default(),
@@ -398,16 +435,10 @@ impl ZenocastApp {
             overlay_editor: OverlayEditor::default(),
             timeline_mode: TimelineMode::DopeSheet,
             data_panel_state: DataPanelState::default(),
-            data_store: Arc::new(DataStore::new()),
-            control_state: {
-                let s = Arc::new(DataStore::new());
-                Arc::new(ControlState::new(s))
-            },
+            data_store: shared_store.clone(),
+            control_state: Arc::new(ControlState::new(shared_store)),
             master_volume: 1.0,
             master_muted: false,
-            show_open_dialog: false,
-            show_save_as_dialog: false,
-            file_dialog_path: "project.arxproj".to_string(),
             rename_scene_id: None,
             rename_scene_buffer: String::new(),
             live_gizmo_state: TransformGizmoState::default(),
@@ -448,6 +479,10 @@ impl ZenocastApp {
                 "Fade" => TransitionDefinition::fade(dur_sec),
                 "Slide" => TransitionDefinition::slide(SlideDirection::Left, true, dur_sec),
                 "Wipe" => TransitionDefinition::wipe(WipeDirection::Horizontal, 0.1, dur_sec),
+                "Dip to Black" => TransitionDefinition::dip_to_color(
+                    zeno_core::Color::rgba(0.0, 0.0, 0.0, 1.0),
+                    dur_sec,
+                ),
                 _ => TransitionDefinition::fade(dur_sec),
             };
             comp.auto_transition(Some(def));
@@ -479,6 +514,10 @@ impl ZenocastApp {
                     "Fade" => TransitionDefinition::fade(dur_sec),
                     "Slide" => TransitionDefinition::slide(SlideDirection::Left, true, dur_sec),
                     "Wipe" => TransitionDefinition::wipe(WipeDirection::Horizontal, 0.1, dur_sec),
+                    "Dip to Black" => TransitionDefinition::dip_to_color(
+                        zeno_core::Color::rgba(0.0, 0.0, 0.0, 1.0),
+                        dur_sec,
+                    ),
                     _ => TransitionDefinition::fade(dur_sec),
                 };
                 comp.auto_transition(Some(def));
@@ -522,15 +561,14 @@ impl ZenocastApp {
                 zeno_compositor::StudioMode::Direct
             });
         }
-        let prefs = crate::preferences::UserPreferences {
-            studio_mode: self.studio_mode,
-        };
-        prefs.save();
+        self.prefs.studio_mode = self.studio_mode;
+        self.prefs.save();
     }
 
     /// Resets project to a fresh default state.
     pub fn reset_to_new_project(&mut self) {
         self.project = Project::default();
+        self.project.settings.output.stream_key = self.prefs.stream_key.clone();
         self.project_path = None;
         self.selected_source_id = None;
         self.selected_scene_id = self
@@ -556,7 +594,10 @@ impl ZenocastApp {
             .clone()
             .or_else(|| self.project.active_scene_id.clone());
         self.selected_source_id = None;
+        self.project.settings.output.stream_key = self.prefs.stream_key.clone();
         self.rebuild_live_graph();
+        self.prefs.last_project = Some(path.clone());
+        self.prefs.save();
         info!("Opened project from '{}'", path.display());
         Ok(())
     }
@@ -568,6 +609,8 @@ impl ZenocastApp {
     ) -> Result<(), crate::project::ProjectError> {
         self.project.save_to_file(&path)?;
         self.project_path = Some(path.clone());
+        self.prefs.last_project = Some(path.clone());
+        self.prefs.save();
         info!("Saved project to '{}'", path.display());
         Ok(())
     }
@@ -1668,6 +1711,18 @@ impl ZenocastApp {
         AntiTamperGuard::can_broadcast_output(&self.license_client.get_state(now_sec))
     }
 
+    /// Queues a viewport command (applied on the next frame).
+    pub fn egui_ctx_command(&mut self, cmd: egui::ViewportCommand) {
+        self.pending_viewport_cmds.push(cmd);
+    }
+
+    /// Address of the running remote-control API server, if any.
+    pub fn remote_api_address(&self) -> Option<String> {
+        self.control_server
+            .as_ref()
+            .map(|s| s.local_addr().to_string())
+    }
+
     /// Size of the composited program frame.
     pub fn output_dimensions(&self) -> (u32, u32) {
         self.compositor
@@ -1711,10 +1766,8 @@ impl ZenocastApp {
                         .error(format!("{} stopped", kind.label()), Some(reason));
                 }
                 OutputEvent::Saved(path) => {
-                    self.toasts.success(
-                        "Recording saved",
-                        Some(path.display().to_string()),
-                    );
+                    self.toasts
+                        .success("Recording saved", Some(path.display().to_string()));
                 }
                 OutputEvent::StreamEnded => {}
             }
@@ -2542,37 +2595,19 @@ impl ZenocastApp {
             ActionId::OpenSettings => {
                 self.show_settings = true;
             }
-            ActionId::NewProject => {
-                self.reset_to_new_project();
+            ActionId::NewProject => self.request_new_project(),
+            ActionId::OpenProject => self.request_open_project(),
+            ActionId::SaveProject => self.save_project(),
+            ActionId::SaveProjectAs => self.request_save_project_as(),
+            ActionId::ToggleFullscreen => {
+                self.fullscreen = !self.fullscreen;
+                self.egui_ctx_command(egui::ViewportCommand::Fullscreen(self.fullscreen));
             }
-            ActionId::OpenProject => {
-                self.show_open_dialog = true;
-                self.file_dialog_path = "project.arxproj".to_string();
-            }
-            ActionId::SaveProject => {
-                if let Some(ref path) = self.project_path {
-                    let _ = self.project.save_to_file(path);
-                } else {
-                    self.show_save_as_dialog = true;
-                    self.file_dialog_path = "project.arxproj".to_string();
-                }
-            }
-            ActionId::SaveProjectAs => {
-                self.show_save_as_dialog = true;
-                self.file_dialog_path = self
-                    .project_path
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "project.arxproj".to_string());
-            }
-            ActionId::ToggleFullscreen => {}
             ActionId::DialogCancel => {
-                if self.show_settings {
+                if self.chrome.confirm.is_some() {
+                    self.chrome.confirm = None;
+                } else if self.show_settings {
                     self.show_settings = false;
-                } else if self.show_open_dialog {
-                    self.show_open_dialog = false;
-                } else if self.show_save_as_dialog {
-                    self.show_save_as_dialog = false;
                 } else if self.source_dialog.is_open() {
                     self.source_dialog.close();
                 }
@@ -2633,6 +2668,14 @@ impl ZenocastApp {
                     .unwrap_or(1.0 / 60.0)
                     .clamp(0.0, 0.25);
                 self.last_engine_tick = Some(now);
+                if dt > 0.0 {
+                    let inst = (1.0 / dt) as f32;
+                    self.chrome.render_fps = if self.chrome.render_fps == 0.0 {
+                        inst
+                    } else {
+                        self.chrome.render_fps * 0.95 + inst * 0.05
+                    };
+                }
 
                 let was_transitioning = comp.is_transition_active();
                 let _ = comp.render_frame(&frame_views, dt);
@@ -2644,6 +2687,7 @@ impl ZenocastApp {
             ctx.request_repaint();
         }
         self.tick_outputs();
+        self.tick_remote();
 
         // 30-second periodic autosave check
         let _ = self.autosaver.check_and_save(&mut self.project);
@@ -2651,6 +2695,7 @@ impl ZenocastApp {
 
     /// Renders the complete broadcast UI layout, panels, and modal dialogs.
     pub fn draw_ui(&mut self, ctx: &Context) {
+        crate::theme::ensure_fonts(ctx);
         // 1. Drain global hotkey events from OS
         while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
             if event.state == global_hotkey::HotKeyState::Pressed {
@@ -2685,28 +2730,25 @@ impl ZenocastApp {
 
         // 3. Normal Focus-Aware Hotkey Handling (only when not interactive rebinding)
         if self.rebinding_target.is_none() {
-            let text_editing_active = self.rename_scene_id.is_some()
-                || ((self.show_settings
-                    || self.show_open_dialog
-                    || self.show_save_as_dialog
-                    || self.source_dialog.is_open())
-                    && ctx.wants_keyboard_input());
-
-            #[cfg(debug_assertions)]
-            if !text_editing_active {
-                let ctrl_r = ctx.input(|i| {
-                    (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::R)
-                });
-                if ctrl_r {
-                    info!("[dev-watch] Ctrl+R triggered: closing window for rebuild and relaunch");
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+            // Any focused text field swallows plain-key shortcuts (Delete, Space, T, R…).
+            let text_editing_active = self.rename_scene_id.is_some() || ctx.wants_keyboard_input();
+            let modal_open = self.show_settings
+                || self.source_dialog.is_open()
+                || self.filter_dialog.is_open()
+                || self.chrome.confirm.is_some()
+                || self.wizard.is_open;
+            if modal_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.dispatch_action(ActionId::DialogCancel);
             }
 
             let mut triggered_action: Option<ActionId> = None;
             let mut triggered_target: Option<RebindTarget> = None;
 
             ctx.input(|i| {
+                if modal_open {
+                    // Studio shortcuts are paused while a dialog has focus.
+                    return;
+                }
                 // Check all master table action definitions
                 for meta in crate::hotkey_registry::MASTER_ACTION_DEFINITIONS {
                     if self
@@ -2830,294 +2872,13 @@ impl ZenocastApp {
             });
         }
 
-        // Top Menu Bar
-        TopBottomPanel::top("menu_bar").show(ctx, |ui| {
-            egui::menu::bar(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new("New Project")
-                                .shortcut_text(self.accelerator(ActionId::NewProject)),
-                        )
-                        .clicked()
-                    {
-                        self.reset_to_new_project();
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Open Project...")
-                                .shortcut_text(self.accelerator(ActionId::OpenProject)),
-                        )
-                        .clicked()
-                    {
-                        self.show_open_dialog = true;
-                        self.file_dialog_path = "project.arxproj".to_string();
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Save Project")
-                                .shortcut_text(self.accelerator(ActionId::SaveProject)),
-                        )
-                        .clicked()
-                    {
-                        if let Some(ref path) = self.project_path {
-                            let _ = self.project.save_to_file(path);
-                        } else {
-                            self.show_save_as_dialog = true;
-                            self.file_dialog_path = "project.arxproj".to_string();
-                        }
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Save Project As...")
-                                .shortcut_text(self.accelerator(ActionId::SaveProjectAs)),
-                        )
-                        .clicked()
-                    {
-                        self.show_save_as_dialog = true;
-                        self.file_dialog_path = self
-                            .project_path
-                            .as_ref()
-                            .map(|p| p.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "project.arxproj".to_string());
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .add(
-                            egui::Button::new("Settings...")
-                                .shortcut_text(self.accelerator(ActionId::OpenSettings)),
-                        )
-                        .clicked()
-                    {
-                        self.show_settings = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("Exit").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-
-                ui.menu_button("Edit", |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new("Undo")
-                                .shortcut_text(self.accelerator(ActionId::Undo)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::Undo);
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Redo")
-                                .shortcut_text(self.accelerator(ActionId::Redo)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::Redo);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .add(
-                            egui::Button::new("Duplicate")
-                                .shortcut_text(self.accelerator(ActionId::DuplicateSelected)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::DuplicateSelected);
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Delete")
-                                .shortcut_text(self.accelerator(ActionId::DeleteSelected)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::DeleteSelected);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .add(
-                            egui::Button::new("Select All")
-                                .shortcut_text(self.accelerator(ActionId::SelectAll)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::SelectAll);
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Deselect All")
-                                .shortcut_text(self.accelerator(ActionId::DeselectAll)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::DeselectAll);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui
-                        .add(
-                            egui::Button::new("Bring to Front")
-                                .shortcut_text(self.accelerator(ActionId::BringToFront)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::BringToFront);
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Bring Forward")
-                                .shortcut_text(self.accelerator(ActionId::BringForward)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::BringForward);
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Send Backward")
-                                .shortcut_text(self.accelerator(ActionId::SendBackward)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::SendBackward);
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Send to Back")
-                                .shortcut_text(self.accelerator(ActionId::SendToBack)),
-                        )
-                        .clicked()
-                    {
-                        self.dispatch_action(ActionId::SendToBack);
-                        ui.close_menu();
-                    }
-                });
-
-                ui.menu_button("Mode", |ui| {
-                    let studio_acc = self.accelerator(ActionId::ModeLiveStudio);
-                    let overlay_acc = self.accelerator(ActionId::ModeEditOverlay);
-                    let data_acc = self.accelerator(ActionId::ModeDataControl);
-
-                    let studio_text = if studio_acc.is_empty() {
-                        "Live Studio".to_string()
-                    } else {
-                        format!("Live Studio ({})", studio_acc)
-                    };
-                    let overlay_text = if overlay_acc.is_empty() {
-                        "Edit Overlay".to_string()
-                    } else {
-                        format!("Edit Overlay ({})", overlay_acc)
-                    };
-                    let data_text = if data_acc.is_empty() {
-                        "Data Control".to_string()
-                    } else {
-                        format!("Data Control ({})", data_acc)
-                    };
-
-                    if ui
-                        .selectable_label(self.app_mode == AppMode::LiveStudio, studio_text)
-                        .clicked()
-                    {
-                        self.app_mode = AppMode::LiveStudio;
-                        ui.close_menu();
-                    }
-                    if ui
-                        .selectable_label(self.app_mode == AppMode::EditOverlay, overlay_text)
-                        .clicked()
-                    {
-                        self.app_mode = AppMode::EditOverlay;
-                        ui.close_menu();
-                    }
-                    if ui
-                        .selectable_label(self.app_mode == AppMode::DataControl, data_text)
-                        .clicked()
-                    {
-                        self.app_mode = AppMode::DataControl;
-                        ui.close_menu();
-                    }
-                });
-
-                ui.menu_button("View", |ui| {
-                    let mut sm = self.studio_mode;
-                    if ui.checkbox(&mut sm, "Studio Mode").clicked() {
-                        self.toggle_studio_mode();
-                        ui.close_menu();
-                    }
-                    if ui.button("Reset UI Layout").clicked() {
-                        self.dock_state = create_default_live_layout();
-                        ui.close_menu();
-                    }
-                });
-
-                ui.menu_button("Tools", |ui| {
-                    if ui.button("Auto-Configuration Wizard...").clicked() {
-                        self.wizard.is_open = true;
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new("Settings...")
-                                .shortcut_text(self.accelerator(ActionId::OpenSettings)),
-                        )
-                        .clicked()
-                    {
-                        self.show_settings = true;
-                        ui.close_menu();
-                    }
-                });
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.is_streaming {
-                        ui.colored_label(RED_LIVE, "LIVE");
-                    }
-                    if self.is_recording {
-                        ui.colored_label(RED_LIVE, "REC");
-                    }
-                });
-            });
-        });
-
-        // Bottom Status Bar
-        TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.colored_label(
-                    TEXT_MUTED,
-                    format!(
-                        "Zenocast v0.1.0 | 1080p60 | {}",
-                        self.stream_duration_string()
-                    ),
-                );
-                #[cfg(debug_assertions)]
-                if let Some(reload_time) = crate::get_reload_indicator() {
-                    ui.separator();
-                    ui.colored_label(crate::theme::ACCENT, format!("UI reloaded {}", reload_time));
-                }
-                if let Some((msg, time)) = &self.source_warning_message {
-                    if time.elapsed().as_secs_f32() < 3.0 {
-                        ui.separator();
-                        ui.colored_label(crate::theme::AMBER_WARN, msg);
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.colored_label(TEXT_MUTED, "Hardware NVENC/AMF Ready");
-                });
-            });
-        });
+        for cmd in self.pending_viewport_cmds.drain(..) {
+            ctx.send_viewport_cmd(cmd);
+        }
+        self.poll_file_picks();
+        self.handle_close_request(ctx);
+        self.draw_top_bar(ctx);
+        self.draw_status_bar(ctx);
 
         // Trigger flags for TabViewer actions
         let mut trigger_cut = false;
@@ -3152,189 +2913,183 @@ impl ZenocastApp {
         let mut trigger_change_blend_method: Option<(String, crate::project::BlendingMethod)> =
             None;
 
-        let live_stats = self
-            .outputs
-            .streaming_stats()
-            .or_else(|| self.outputs.recording_stats())
-            .unwrap_or_default();
-        let fps = live_stats.encode_fps;
-        let dropped_percent = live_stats.dropped_percent();
-        let bitrate_kbps = live_stats.bitrate_kbps.round() as u32;
-        let stream_time = self.stream_duration_string();
+        let output_info = crate::dock::OutputPanelInfo {
+            stream_elapsed: self.outputs.streaming_elapsed(),
+            record_elapsed: self.outputs.recording_elapsed(),
+            stats: self
+                .outputs
+                .streaming_stats()
+                .or_else(|| self.outputs.recording_stats()),
+            last_recording: self.outputs.last_recording().cloned(),
+            service: self.project.settings.output.stream_service.clone(),
+            encoder: crate::outputs::resolve_encoder(&self.project.settings.output.encoder_kind)
+                .display_name()
+                .to_string(),
+        };
 
         // Central Panel based on selected AppMode
-        CentralPanel::default().show(ctx, |ui| match self.app_mode {
-            AppMode::LiveStudio => {
-                let mut viewer = StudioTabViewer {
-                    project: &mut self.project,
-                    selected_scene_id: &mut self.selected_scene_id,
-                    selected_source_id: &mut self.selected_source_id,
-                    rebinding_target: &mut self.rebinding_target,
-                    is_streaming: self.is_streaming,
-                    is_recording: self.is_recording,
-                    fps,
-                    dropped_percent,
-                    bitrate_kbps,
-                    stream_time,
-                    active_transition_kind: &mut self.active_transition_kind,
-                    transition_duration_ms: &mut self.transition_duration_ms,
-                    t_bar_progress: &mut self.t_bar_progress,
-                    master_volume: &mut self.master_volume,
-                    master_muted: &mut self.master_muted,
-                    rename_scene_id: &mut self.rename_scene_id,
-                    rename_scene_buffer: &mut self.rename_scene_buffer,
-                    trigger_rename_scene: &mut trigger_rename_scene,
-                    trigger_move_scene_up: &mut trigger_move_scene_up,
-                    trigger_move_scene_down: &mut trigger_move_scene_down,
-                    trigger_audio_change: &mut trigger_audio_change,
-                    trigger_cut: &mut trigger_cut,
-                    trigger_auto: &mut trigger_auto,
-                    trigger_toggle_stream: &mut trigger_toggle_stream,
-                    trigger_toggle_record: &mut trigger_toggle_record,
-                    preview_texture_id: self.preview_texture_id,
-                    program_texture_id: self.program_texture_id,
-                    trigger_open_add_source: &mut trigger_open_add_source,
-                    trigger_open_add_source_with_path: &mut trigger_open_add_source_with_path,
-                    trigger_open_edit_source: &mut trigger_open_edit_source,
-                    trigger_remove_source: &mut trigger_remove_source,
-                    trigger_toggle_source_visibility: &mut trigger_toggle_source_visibility,
-                    trigger_toggle_source_lock: &mut trigger_toggle_source_lock,
-                    trigger_add_scene: &mut trigger_add_scene,
-                    trigger_remove_scene: &mut trigger_remove_scene,
-                    live_gizmo_state: &mut self.live_gizmo_state,
-                    trigger_transform_source: &mut trigger_transform_source,
-                    trigger_sync_source_order: &mut trigger_sync_source_order,
-                    trigger_snapshot_undo: &mut trigger_snapshot_undo,
-                    source_warning_message: &mut self.source_warning_message,
-                    studio_mode: self.studio_mode,
-                    trigger_toggle_studio_mode: &mut trigger_toggle_studio_mode,
-                    trigger_switch_scene_direct: &mut trigger_switch_scene_direct,
-                    clipboard_source: &mut self.clipboard_source,
-                    preview_locked: &mut self.preview_locked,
-                    preview_scaling_mode: &mut self.preview_scaling_mode,
-                    trigger_paste_reference: &mut trigger_paste_reference,
-                    trigger_paste_duplicate: &mut trigger_paste_duplicate,
-                    trigger_save_screenshot: &mut trigger_save_screenshot,
-                    trigger_resize_output_to_source: &mut trigger_resize_output_to_source,
-                    trigger_open_filters: &mut trigger_open_filters,
-                    trigger_copy_filters: &mut trigger_copy_filters,
-                    trigger_paste_filters: &mut trigger_paste_filters,
-                    has_clipboard_filters: self.clipboard_filters.is_some(),
-                    trigger_change_blend_mode: &mut trigger_change_blend_mode,
-                    trigger_change_blend_method: &mut trigger_change_blend_method,
-                };
+        let central_frame = egui::Frame::new().fill(match self.app_mode {
+            AppMode::LiveStudio => crate::theme::SURFACE_0,
+            _ => crate::theme::SURFACE_1,
+        });
+        CentralPanel::default()
+            .frame(central_frame)
+            .show(ctx, |ui| match self.app_mode {
+                AppMode::LiveStudio => {
+                    let mut viewer = StudioTabViewer {
+                        project: &mut self.project,
+                        selected_scene_id: &mut self.selected_scene_id,
+                        selected_source_id: &mut self.selected_source_id,
+                        rebinding_target: &mut self.rebinding_target,
+                        is_streaming: self.is_streaming,
+                        is_recording: self.is_recording,
+                        output_info,
+                        active_transition_kind: &mut self.active_transition_kind,
+                        transition_duration_ms: &mut self.transition_duration_ms,
+                        t_bar_progress: &mut self.t_bar_progress,
+                        master_volume: &mut self.master_volume,
+                        master_muted: &mut self.master_muted,
+                        rename_scene_id: &mut self.rename_scene_id,
+                        rename_scene_buffer: &mut self.rename_scene_buffer,
+                        trigger_rename_scene: &mut trigger_rename_scene,
+                        trigger_move_scene_up: &mut trigger_move_scene_up,
+                        trigger_move_scene_down: &mut trigger_move_scene_down,
+                        trigger_audio_change: &mut trigger_audio_change,
+                        trigger_cut: &mut trigger_cut,
+                        trigger_auto: &mut trigger_auto,
+                        trigger_toggle_stream: &mut trigger_toggle_stream,
+                        trigger_toggle_record: &mut trigger_toggle_record,
+                        preview_texture_id: self.preview_texture_id,
+                        program_texture_id: self.program_texture_id,
+                        trigger_open_add_source: &mut trigger_open_add_source,
+                        trigger_open_add_source_with_path: &mut trigger_open_add_source_with_path,
+                        trigger_open_edit_source: &mut trigger_open_edit_source,
+                        trigger_remove_source: &mut trigger_remove_source,
+                        trigger_toggle_source_visibility: &mut trigger_toggle_source_visibility,
+                        trigger_toggle_source_lock: &mut trigger_toggle_source_lock,
+                        trigger_add_scene: &mut trigger_add_scene,
+                        trigger_remove_scene: &mut trigger_remove_scene,
+                        live_gizmo_state: &mut self.live_gizmo_state,
+                        trigger_transform_source: &mut trigger_transform_source,
+                        trigger_sync_source_order: &mut trigger_sync_source_order,
+                        trigger_snapshot_undo: &mut trigger_snapshot_undo,
+                        source_warning_message: &mut self.source_warning_message,
+                        studio_mode: self.studio_mode,
+                        trigger_toggle_studio_mode: &mut trigger_toggle_studio_mode,
+                        trigger_switch_scene_direct: &mut trigger_switch_scene_direct,
+                        clipboard_source: &mut self.clipboard_source,
+                        preview_locked: &mut self.preview_locked,
+                        preview_scaling_mode: &mut self.preview_scaling_mode,
+                        trigger_paste_reference: &mut trigger_paste_reference,
+                        trigger_paste_duplicate: &mut trigger_paste_duplicate,
+                        trigger_save_screenshot: &mut trigger_save_screenshot,
+                        trigger_resize_output_to_source: &mut trigger_resize_output_to_source,
+                        trigger_open_filters: &mut trigger_open_filters,
+                        trigger_copy_filters: &mut trigger_copy_filters,
+                        trigger_paste_filters: &mut trigger_paste_filters,
+                        has_clipboard_filters: self.clipboard_filters.is_some(),
+                        trigger_change_blend_mode: &mut trigger_change_blend_mode,
+                        trigger_change_blend_method: &mut trigger_change_blend_method,
+                    };
 
-                if ui.available_width() >= 100.0 && ui.available_height() >= 100.0 {
-                    let mut dock_style = egui_dock::Style::from_egui(ui.style().as_ref());
-                    dock_style.separator.width = 3.0;
-                    dock_style.separator.extra_interact_width = 4.0;
-                    dock_style.separator.extra = 100.0;
-                    dock_style.separator.color_idle = crate::theme::SURFACE_3;
-                    dock_style.separator.color_hovered = crate::theme::ACCENT;
-                    dock_style.separator.color_dragged = crate::theme::ACCENT;
+                    if ui.available_width() >= 100.0 && ui.available_height() >= 100.0 {
+                        let dock_style = crate::dock::studio_dock_style(ui.style().as_ref());
 
-                    DockArea::new(&mut self.dock_state)
-                        .show_close_buttons(false)
-                        .show_add_buttons(false)
-                        .show_leaf_close_all_buttons(false)
-                        .show_leaf_collapse_buttons(false)
-                        .style(dock_style)
-                        .show_inside(ui, &mut viewer);
+                        DockArea::new(&mut self.dock_state)
+                            .show_close_buttons(false)
+                            .show_add_buttons(false)
+                            .show_leaf_close_all_buttons(false)
+                            .show_leaf_collapse_buttons(false)
+                            .style(dock_style)
+                            .show_inside(ui, &mut viewer);
+                    }
                 }
-            }
-            AppMode::EditOverlay => {
-                ui.vertical(|ui| {
-                    let total_height = ui.available_height();
-                    let top_height = (total_height * 0.65).max(200.0);
+                AppMode::EditOverlay => {
+                    ui.vertical(|ui| {
+                        let total_height = ui.available_height();
+                        let top_height = (total_height * 0.65).max(200.0);
 
-                    ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), top_height),
-                        egui::Layout::left_to_right(egui::Align::Min),
-                        |ui| {
-                            let left_w = 280.0_f32.min(ui.available_width() * 0.28);
-                            ui.allocate_ui_with_layout(
-                                vec2(left_w, top_height),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            if ui
-                                                .selectable_label(
-                                                    self.overlay_editor.active_left_tab
-                                                        == LeftTab::Layers,
-                                                    "Layers",
-                                                )
-                                                .clicked()
-                                            {
-                                                self.overlay_editor.active_left_tab =
-                                                    LeftTab::Layers;
-                                            }
-                                            if ui
-                                                .selectable_label(
-                                                    self.overlay_editor.active_left_tab
-                                                        == LeftTab::Assets,
-                                                    "Assets",
-                                                )
-                                                .clicked()
-                                            {
-                                                self.overlay_editor.active_left_tab =
-                                                    LeftTab::Assets;
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), top_height),
+                            egui::Layout::left_to_right(egui::Align::Min),
+                            |ui| {
+                                let left_w = 280.0_f32.min(ui.available_width() * 0.28);
+                                ui.allocate_ui_with_layout(
+                                    vec2(left_w, top_height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .selectable_label(
+                                                        self.overlay_editor.active_left_tab
+                                                            == LeftTab::Layers,
+                                                        "Layers",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.overlay_editor.active_left_tab =
+                                                        LeftTab::Layers;
+                                                }
+                                                if ui
+                                                    .selectable_label(
+                                                        self.overlay_editor.active_left_tab
+                                                            == LeftTab::Assets,
+                                                        "Assets",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.overlay_editor.active_left_tab =
+                                                        LeftTab::Assets;
+                                                }
+                                            });
+                                            ui.separator();
+                                            match self.overlay_editor.active_left_tab {
+                                                LeftTab::Layers => {
+                                                    ui_layers_panel(&mut self.overlay_editor, ui);
+                                                }
+                                                LeftTab::Assets => {
+                                                    ui_assets_panel(&mut self.overlay_editor, ui);
+                                                }
                                             }
                                         });
-                                        ui.separator();
-                                        match self.overlay_editor.active_left_tab {
-                                            LeftTab::Layers => {
-                                                ui_layers_panel(&mut self.overlay_editor, ui);
-                                            }
-                                            LeftTab::Assets => {
-                                                ui_assets_panel(&mut self.overlay_editor, ui);
-                                            }
-                                        }
-                                    });
-                                },
-                            );
-                            ui.separator();
+                                    },
+                                );
+                                ui.separator();
 
-                            let canvas_w = (ui.available_width() - 320.0).max(300.0);
-                            ui.allocate_ui_with_layout(
-                                vec2(canvas_w, top_height),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                                        ui_canvas(&mut self.overlay_editor, ui);
-                                    });
-                                },
-                            );
-                            ui.separator();
+                                let canvas_w = (ui.available_width() - 320.0).max(300.0);
+                                ui.allocate_ui_with_layout(
+                                    vec2(canvas_w, top_height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                                            ui_canvas(&mut self.overlay_editor, ui);
+                                        });
+                                    },
+                                );
+                                ui.separator();
 
-                            ui.allocate_ui_with_layout(
-                                vec2(ui.available_width(), top_height),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                                        ui_properties_panel(&mut self.overlay_editor, ui);
-                                    });
-                                },
-                            );
-                        },
-                    );
+                                ui.allocate_ui_with_layout(
+                                    vec2(ui.available_width(), top_height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                                            ui_properties_panel(&mut self.overlay_editor, ui);
+                                        });
+                                    },
+                                );
+                            },
+                        );
 
-                    ui.separator();
+                        ui.separator();
 
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui_timeline(&mut self.overlay_editor, &mut self.timeline_mode, ui);
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui_timeline(&mut self.overlay_editor, &mut self.timeline_mode, ui);
+                        });
                     });
-                });
-            }
-            AppMode::DataControl => {
-                ui_esports_data_panel(
-                    &self.data_store,
-                    &self.control_state,
-                    &mut self.data_panel_state,
-                    ui,
-                );
-            }
-        });
+                }
+                AppMode::DataControl => self.draw_control_room(ui),
+            });
 
         // Handle trigger events
         if trigger_cut {
@@ -3485,98 +3240,6 @@ impl ZenocastApp {
             }
         }
 
-        // Open Project Modal Dialog
-        if self.show_open_dialog {
-            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-            let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
-            if esc {
-                self.show_open_dialog = false;
-            }
-            Window::new("Open Project")
-                .collapsible(false)
-                .resizable(false)
-                .default_size(vec2(480.0, 160.0))
-                .show(ctx, |ui| {
-                    ui.label("Project file (.arxproj):");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&self.file_dialog_path).monospace(),
-                            )
-                            .truncate(),
-                        );
-                        if ui.button("Browse...").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Zenocast Project", &["arxproj"])
-                                .add_filter("All Files", &["*"])
-                                .pick_file()
-                            {
-                                self.file_dialog_path = path.to_string_lossy().to_string();
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let open_clicked = ui.button("Open").clicked()
-                            || (enter && !self.file_dialog_path.trim().is_empty());
-                        if open_clicked {
-                            let path = PathBuf::from(&self.file_dialog_path);
-                            let _ = self.open_project_from_path(path);
-                            self.show_open_dialog = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.show_open_dialog = false;
-                        }
-                    });
-                });
-        }
-
-        // Save Project As Modal Dialog
-        if self.show_save_as_dialog {
-            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-            let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
-            if esc {
-                self.show_save_as_dialog = false;
-            }
-            Window::new("Save Project As")
-                .collapsible(false)
-                .resizable(false)
-                .default_size(vec2(480.0, 160.0))
-                .show(ctx, |ui| {
-                    ui.label("Destination file (.arxproj):");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&self.file_dialog_path).monospace(),
-                            )
-                            .truncate(),
-                        );
-                        if ui.button("Browse...").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Zenocast Project", &["arxproj"])
-                                .add_filter("All Files", &["*"])
-                                .save_file()
-                            {
-                                self.file_dialog_path = path.to_string_lossy().to_string();
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let save_clicked = ui.button("Save").clicked()
-                            || (enter && !self.file_dialog_path.trim().is_empty());
-                        if save_clicked {
-                            let path = PathBuf::from(&self.file_dialog_path);
-                            let _ = self.save_project_to_path(path);
-                            self.show_save_as_dialog = false;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.show_save_as_dialog = false;
-                        }
-                    });
-                });
-        }
-
         // Render Source Modal Dialog if open
         if let Some(action) = self.source_dialog.ui_with_hotkeys(
             ctx,
@@ -3601,256 +3264,8 @@ impl ZenocastApp {
             }
         }
 
-        // Settings Dialog Window (OBS-style tabbed preferences)
-        if self.show_settings {
-            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-            if esc && self.rebinding_target.is_none() {
-                self.show_settings = false;
-            }
-            Window::new("Studio Settings")
-                .collapsible(false)
-                .resizable(true)
-                .default_size(vec2(820.0, 580.0))
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        // Left sidebar: Category tabs
-                        ui.allocate_ui_with_layout(
-                            vec2(130.0, ui.available_height()),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    ui.set_min_width(120.0);
-                                    if ui
-                                        .selectable_label(
-                                            self.settings_tab == SettingsTab::Video,
-                                            "Video",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.settings_tab = SettingsTab::Video;
-                                    }
-                                    if ui
-                                        .selectable_label(
-                                            self.settings_tab == SettingsTab::Audio,
-                                            "Audio",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.settings_tab = SettingsTab::Audio;
-                                    }
-                                    if ui
-                                        .selectable_label(
-                                            self.settings_tab == SettingsTab::Output,
-                                            "Output",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.settings_tab = SettingsTab::Output;
-                                    }
-                                    if ui
-                                        .selectable_label(
-                                            self.settings_tab == SettingsTab::Hotkeys,
-                                            "Hotkeys",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.settings_tab = SettingsTab::Hotkeys;
-                                    }
-                                    if ui
-                                        .selectable_label(
-                                            self.settings_tab == SettingsTab::Licensing,
-                                            "Licensing",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.settings_tab = SettingsTab::Licensing;
-                                    }
-                                });
-                            },
-                        );
-
-                        ui.separator();
-
-                        // Right panel: Content for selected tab
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), ui.available_height()),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                match self.settings_tab {
-                                    SettingsTab::Video => {
-                                        ui.heading("Video Settings");
-                                        ui.horizontal(|ui| {
-                                            ui.label("Resolution:");
-                                            ui.colored_label(
-                                                TEXT,
-                                                format!(
-                                                    "{}x{}",
-                                                    self.project.settings.video.output_width,
-                                                    self.project.settings.video.output_height
-                                                ),
-                                            );
-                                            ui.label("FPS:");
-                                            ui.colored_label(
-                                                TEXT,
-                                                format!("{:.0}", self.project.settings.video.fps),
-                                            );
-                                        });
-                                    }
-                                    SettingsTab::Audio => {
-                                        ui.heading("Audio Settings");
-                                        ui.horizontal(|ui| {
-                                            ui.label("Sample Rate:");
-                                            ui.colored_label(
-                                                TEXT,
-                                                format!(
-                                                    "{} Hz",
-                                                    self.project.settings.audio.sample_rate
-                                                ),
-                                            );
-                                            ui.label("Channels:");
-                                            ui.colored_label(
-                                                TEXT,
-                                                format!("{}", self.project.settings.audio.channels),
-                                            );
-                                        });
-                                    }
-                                    SettingsTab::Output => {
-                                        ui.heading("Output & Stream Settings");
-                                        ui.horizontal(|ui| {
-                                            ui.label("Service:");
-                                            ui.text_edit_singleline(
-                                                &mut self.project.settings.output.stream_service,
-                                            );
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label("Server URL:");
-                                            ui.text_edit_singleline(
-                                                &mut self.project.settings.output.stream_url,
-                                            );
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label("Stream Key:");
-                                            ui.text_edit_singleline(
-                                                &mut self.project.settings.output.stream_key,
-                                            );
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label("Bitrate (kbps):");
-                                            ui.add(egui::Slider::new(
-                                                &mut self
-                                                    .project
-                                                    .settings
-                                                    .output
-                                                    .video_bitrate_kbps,
-                                                1000..=20000,
-                                            ));
-                                        });
-                                    }
-                                    SettingsTab::Hotkeys => {
-                                        self.render_hotkeys_settings_tab(ui);
-                                    }
-                                    SettingsTab::Licensing => {
-                                        ui.heading("Licensing & Device Activation");
-                                        let now_sec = std::time::SystemTime::now()
-                                            .duration_since(std::time::UNIX_EPOCH)
-                                            .unwrap_or_default()
-                                            .as_secs();
-                                        let license_state = self.license_client.get_state(now_sec);
-                                        match &license_state {
-                                            LicenseState::Valid { certificate } => {
-                                                ui.horizontal(|ui| {
-                                                    ui.label("Status:");
-                                                    ui.colored_label(TEXT, "Licensed & Active");
-                                                });
-                                                ui.horizontal(|ui| {
-                                                    ui.label("Edition:");
-                                                    ui.colored_label(
-                                                        TEXT,
-                                                        certificate.edition.display_name(),
-                                                    );
-                                                });
-                                            }
-                                            LicenseState::GracePeriod {
-                                                offline_since_sec, ..
-                                            } => {
-                                                ui.horizontal(|ui| {
-                                                    ui.label("Status:");
-                                                    ui.colored_label(
-                                                        AMBER_WARN,
-                                                        "Offline Grace Period Active",
-                                                    );
-                                                });
-                                                let days_offline = (now_sec
-                                                    .saturating_sub(*offline_since_sec))
-                                                    / 86400;
-                                                let days_left = 14u64.saturating_sub(days_offline);
-                                                ui.label(format!(
-                                                    "Offline for {} days ({} days remaining)",
-                                                    days_offline, days_left
-                                                ));
-                                            }
-                                            LicenseState::Restricted { reason } => {
-                                                ui.horizontal(|ui| {
-                                                    ui.label("Status:");
-                                                    ui.colored_label(
-                                                        RED_LIVE,
-                                                        "Restricted Mode (Output Gated)",
-                                                    );
-                                                });
-                                                ui.colored_label(RED_LIVE, reason.message());
-                                            }
-                                        }
-
-                                        if let Some(wm) =
-                                            AntiTamperGuard::get_watermark_text(&license_state)
-                                        {
-                                            ui.colored_label(
-                                                AMBER_WARN,
-                                                format!("Watermark Active: '{}'", wm),
-                                            );
-                                        }
-
-                                        ui.horizontal(|ui| {
-                                            ui.label("Device Fingerprint:");
-                                            let fp = zeno_license::get_device_fingerprint();
-                                            let short_fp =
-                                                if fp.len() >= 16 { &fp[..16] } else { &fp };
-                                            ui.colored_label(
-                                                TEXT_MUTED,
-                                                format!("{}...", short_fp),
-                                            );
-                                        });
-
-                                        ui.horizontal(|ui| {
-                                            ui.label("License Key:");
-                                            ui.text_edit_singleline(&mut self.license_key_input);
-                                            if ui.button("Deactivate This Device").clicked() {
-                                                self.license_client.clear_certificate();
-                                            }
-                                        });
-
-                                        ui.hyperlink_to(
-                                            "Manage Seats & Renewals Online",
-                                            "https://zenocast.live/portal",
-                                        );
-                                    }
-                                }
-
-                                ui.separator();
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button("Close").clicked() {
-                                            self.show_settings = false;
-                                        }
-                                    },
-                                );
-                            },
-                        );
-                    });
-                });
-        }
-
+        self.draw_settings_window(ctx);
+        self.draw_chrome_dialogs(ctx);
         self.toasts.show(ctx);
 
         // Render First-Run Setup Wizard if open

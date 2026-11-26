@@ -119,7 +119,6 @@ pub fn test_scene_switching_drives_real_engine_program_output() {
         ..Default::default()
     };
 
-
     let mut app = ZenocastApp {
         project,
         project_path: None,
@@ -154,9 +153,6 @@ pub fn test_scene_switching_drives_real_engine_program_output() {
         ))),
         master_volume: 1.0,
         master_muted: false,
-        show_open_dialog: false,
-        show_save_as_dialog: false,
-        file_dialog_path: "project.arxproj".to_string(),
         rename_scene_id: None,
         rename_scene_buffer: String::new(),
         live_gizmo_state: zeno_ui::TransformGizmoState::default(),
@@ -362,7 +358,6 @@ pub fn test_independent_preview_and_program_buses() {
         ..Default::default()
     };
 
-
     let mut app = ZenocastApp {
         project,
         project_path: None,
@@ -397,9 +392,6 @@ pub fn test_independent_preview_and_program_buses() {
         ))),
         master_volume: 1.0,
         master_muted: false,
-        show_open_dialog: false,
-        show_save_as_dialog: false,
-        file_dialog_path: String::new(),
         rename_scene_id: None,
         rename_scene_buffer: String::new(),
         live_gizmo_state: zeno_ui::TransformGizmoState::default(),
@@ -557,7 +549,6 @@ pub fn test_source_changes_refresh_preview_immediately_no_scene_switch() {
         ..Default::default()
     };
 
-
     let mut app = ZenocastApp {
         project,
         project_path: None,
@@ -592,9 +583,6 @@ pub fn test_source_changes_refresh_preview_immediately_no_scene_switch() {
         ))),
         master_volume: 1.0,
         master_muted: false,
-        show_open_dialog: false,
-        show_save_as_dialog: false,
-        file_dialog_path: String::new(),
         rename_scene_id: None,
         rename_scene_buffer: String::new(),
         live_gizmo_state: zeno_ui::TransformGizmoState::default(),
@@ -1076,7 +1064,6 @@ pub fn test_blend_modes_live_context_menu_sync_and_gpu_rendering() {
     comp.set_preview(sc_id);
     comp.preview_working_scene = Some(comp_scene);
 
-
     let mut app = ZenocastApp {
         project,
         project_path: None,
@@ -1111,9 +1098,6 @@ pub fn test_blend_modes_live_context_menu_sync_and_gpu_rendering() {
         ))),
         master_volume: 1.0,
         master_muted: false,
-        show_open_dialog: false,
-        show_save_as_dialog: false,
-        file_dialog_path: "project.arxproj".to_string(),
         rename_scene_id: None,
         rename_scene_buffer: String::new(),
         live_gizmo_state: zeno_ui::TransformGizmoState::default(),

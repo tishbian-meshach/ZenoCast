@@ -1,10 +1,9 @@
 //! # zeno-control
 //!
-//! Control interfaces: HTTP and WebSocket remote-control API (`127.0.0.1:4466`),
-//! Stream Deck / Bitfocus Companion integrations, and global hotkeys.
+//! Remote control: a dependency-free HTTP + WebSocket API (`127.0.0.1:4466` by default) for
+//! Stream Deck, Bitfocus Companion, scoreboards and scripts. Requests are queued as
+//! [`ControlCommand`]s that the studio executes; the studio publishes its real state back.
 
 pub mod api;
-pub mod hotkey;
 
-pub use api::{compute_accept_key, encode_text_frame, ControlServer, ControlState};
-pub use hotkey::{HotkeyAction, HotkeyCombination, HotkeyManager, Modifiers};
+pub use api::{compute_accept_key, encode_text_frame, ControlCommand, ControlServer, ControlState};

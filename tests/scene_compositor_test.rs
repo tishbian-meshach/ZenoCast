@@ -133,8 +133,7 @@ fn test_m5_scene_compositor_switching_and_frame_budget() {
 
     // Frame budget requirement: 16.6 ms (16,666 µs) for 60 fps. Target under 4 ms for GPU compositor.
     assert!(
-        software_gpu ||
-        avg_micros < 10_000,
+        software_gpu || avg_micros < 10_000,
         "Compositor frame time exceeded budget: avg was {} µs",
         avg_micros
     );
