@@ -16,7 +16,7 @@ use egui::{
     Vec2,
 };
 
-use crate::theme::{ACCENT, AMBER_WARN, BORDER_WIDTH, SURFACE_0, SURFACE_3, TEXT, TEXT_MUTED};
+use crate::theme::{ACCENT, BORDER_WIDTH, SURFACE_0, SURFACE_3, TEXT, TEXT_MUTED};
 
 /// Represents an item on the canvas that can be transformed.
 #[derive(Debug, Clone, PartialEq)]
@@ -223,7 +223,7 @@ impl TransformGizmoState {
                 pos2(center_screen.x + rx, center_screen.y + ry)
             };
 
-            let h_rot = rotate_local(0.0, -half_h - 24.0);
+            let h_rot = rotate_local(0.0, -half_h - 18.0);
             let h_tl = rotate_local(-half_w, -half_h);
             let h_tr = rotate_local(half_w, -half_h);
             let h_br = rotate_local(half_w, half_h);
@@ -641,47 +641,65 @@ impl TransformGizmoState {
                 let p_br = rotate_local(half_w, half_h);
                 let p_bl = rotate_local(-half_w, half_h);
 
-                // Bounding box border
-                let stroke = Stroke::new(1.5_f32, if item.locked { TEXT_MUTED } else { ACCENT });
+                // Bounding box outline
+                let stroke = Stroke::new(1.0_f32, if item.locked { TEXT_MUTED } else { ACCENT });
                 painter.line_segment([p_tl, p_tr], stroke);
                 painter.line_segment([p_tr, p_br], stroke);
                 painter.line_segment([p_br, p_bl], stroke);
                 painter.line_segment([p_bl, p_tl], stroke);
 
-                // Locked sources show bounding box but drag handles are hidden/disabled (OBS parity)
+                // Locked items show their outline only.
                 if !item.locked {
-                    // Rotate handle & stem
-                    let p_tm = rotate_local(0.0, -half_h);
-                    let p_rot = rotate_local(0.0, -half_h - 24.0);
-                    painter.line_segment([p_tm, p_rot], Stroke::new(1.0_f32, ACCENT));
-                    painter.circle_filled(p_rot, 5.0, ACCENT);
-                    painter.circle_stroke(p_rot, 5.0, Stroke::new(1.0_f32, TEXT));
-
-                    // 8 Resize handle squares
-                    let h_size = vec2(handle_radius_screen * 2.0, handle_radius_screen * 2.0);
-                    let handles = [
-                        p_tl,
-                        p_tm,
-                        p_tr,
-                        rotate_local(half_w, 0.0),
-                        p_br,
-                        rotate_local(0.0, half_h),
-                        p_bl,
-                        rotate_local(-half_w, 0.0),
-                    ];
-
-                    for h_pos in handles {
+                    let handle = |pos: Pos2| {
                         painter.rect(
-                            Rect::from_center_size(h_pos, h_size),
-                            CornerRadius::same(1),
+                            Rect::from_center_size(pos, vec2(7.0, 7.0)),
+                            CornerRadius::same(2),
                             TEXT,
                             Stroke::new(1.0_f32, ACCENT),
-                            StrokeKind::Inside,
+                            StrokeKind::Middle,
                         );
+                    };
+
+                    // Rotation knob on a short stem above the top edge.
+                    let p_tm = rotate_local(0.0, -half_h);
+                    let p_rot = rotate_local(0.0, -half_h - 18.0);
+                    painter.line_segment([p_tm, p_rot], Stroke::new(1.0_f32, ACCENT));
+                    painter.circle(p_rot, 4.0, TEXT, Stroke::new(1.0_f32, ACCENT));
+
+                    for p in [p_tl, p_tr, p_br, p_bl] {
+                        handle(p);
+                    }
+                    // Edge handles only when there is room, so small items stay readable.
+                    if half_w * 2.0 > 56.0 {
+                        handle(p_tm);
+                        handle(rotate_local(0.0, half_h));
+                    }
+                    if half_h * 2.0 > 56.0 {
+                        handle(rotate_local(half_w, 0.0));
+                        handle(rotate_local(-half_w, 0.0));
                     }
 
-                    // Center pivot anchor indicator
-                    painter.circle_filled(center_screen, 3.5, AMBER_WARN);
+                    // Live size readout while transforming.
+                    if self.active_drag.is_some() {
+                        let label = format!(
+                            "{:.0} × {:.0}{}",
+                            item.width,
+                            item.height,
+                            if item.rotation_degrees.abs() > 0.05 {
+                                format!("  {:.1}°", item.rotation_degrees)
+                            } else {
+                                String::new()
+                            }
+                        );
+                        let g = painter.layout_no_wrap(label, FontId::proportional(11.0), TEXT);
+                        let bottom = p_tl.y.max(p_tr.y).max(p_br.y).max(p_bl.y);
+                        let pill = Rect::from_center_size(
+                            pos2(center_screen.x, bottom + 16.0),
+                            g.size() + vec2(12.0, 6.0),
+                        );
+                        painter.rect_filled(pill, CornerRadius::same(5), ACCENT);
+                        painter.galley(pill.min + vec2(6.0, 3.0), g, TEXT);
+                    }
                 }
             }
         }

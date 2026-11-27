@@ -7,6 +7,7 @@ pub mod app;
 pub mod audio;
 pub mod button;
 pub mod chrome;
+pub mod controls;
 pub mod data_panel;
 pub mod dock;
 pub mod editor;
@@ -20,7 +21,6 @@ pub mod log_viewer;
 pub mod outputs;
 pub mod overlay_control;
 pub mod overlay_live;
-pub mod performance_hud;
 pub mod preferences;
 pub mod project;
 pub mod remote;
@@ -85,7 +85,6 @@ pub use icon::{
 pub use import_dialog::ImportReportDialog;
 pub use log_viewer::{LogEntry, LogRingBuffer, LogSeverity, LogViewerPanel};
 pub use overlay_control::ui_overlay_lifecycle_panel;
-pub use performance_hud::{PerformanceOverlay, PerformanceSnapshot};
 pub use project::{
     Autosaver, Project, ProjectError, SceneDefinition, SourceDefinition, SourceKind,
 };

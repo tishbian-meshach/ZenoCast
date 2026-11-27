@@ -23,6 +23,7 @@ use crate::theme::{
 pub enum PickPurpose {
     OpenProject,
     SaveProjectAs,
+    ImportGraphic,
 }
 
 /// A native file dialog running on a helper thread so the engine keeps ticking.
@@ -54,6 +55,8 @@ pub struct ChromeState {
     pub quit_confirmed: bool,
     /// Autosave left behind by a session that did not exit cleanly.
     pub recovery: Option<PathBuf>,
+    /// Summary of the last Lottie / PSD import.
+    pub import_report: crate::import_dialog::ImportReportDialog,
 }
 
 fn project_fingerprint(project: &crate::project::Project) -> String {
@@ -117,14 +120,20 @@ impl ZenocastApp {
         let spawned = std::thread::Builder::new()
             .name("zc-file-dialog".into())
             .spawn(move || {
-                let mut dialog = rfd::FileDialog::new()
-                    .add_filter("Zenocast Project", &["arxproj"])
-                    .add_filter("All Files", &["*"]);
+                let mut dialog = if purpose == PickPurpose::ImportGraphic {
+                    rfd::FileDialog::new()
+                        .add_filter("Lottie or Photoshop", &["json", "psd"])
+                        .add_filter("All Files", &["*"])
+                } else {
+                    rfd::FileDialog::new()
+                        .add_filter("Zenocast Project", &["arxproj"])
+                        .add_filter("All Files", &["*"])
+                };
                 if let Some(dir) = start_dir {
                     dialog = dialog.set_directory(dir);
                 }
                 let picked = match purpose {
-                    PickPurpose::OpenProject => dialog.pick_file(),
+                    PickPurpose::OpenProject | PickPurpose::ImportGraphic => dialog.pick_file(),
                     PickPurpose::SaveProjectAs => dialog.set_file_name(&file_name).save_file(),
                 };
                 let _ = tx.send(picked);
@@ -159,6 +168,73 @@ impl ZenocastApp {
         self.reset_to_project(crate::project::Project::starter());
         self.mark_project_saved();
         self.toasts.info("New project");
+    }
+
+    /// File › Import Lottie or PSD: opens it as a new overlay in the editor.
+    pub fn request_import_graphic(&mut self) {
+        self.spawn_pick(PickPurpose::ImportGraphic);
+    }
+
+    /// Converts a Lottie JSON or PSD file into an overlay and opens it in the editor.
+    pub fn import_graphic(&mut self, path: &std::path::Path) {
+        let file_name = path
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.toasts
+                    .error(format!("Could not read {file_name}"), Some(e.to_string()));
+                return;
+            }
+        };
+        let result = match ext.as_str() {
+            "psd" => zeno_import::PsdImporter::import_bytes(&bytes, path.parent()),
+            "json" => match std::str::from_utf8(&bytes) {
+                Ok(text) => zeno_import::LottieImporter::import_str(text),
+                Err(_) => {
+                    self.toasts
+                        .error(format!("{file_name} is not a text JSON file"), None);
+                    return;
+                }
+            },
+            _ => {
+                self.toasts.error(
+                    "Unsupported file",
+                    Some("Choose a Lottie .json or Photoshop .psd file".into()),
+                );
+                return;
+            }
+        };
+        match result {
+            Ok((composition, mut report)) => {
+                report.file_name = file_name;
+                let mut editor = crate::editor::state::OverlayEditor::new(
+                    composition.width,
+                    composition.height,
+                    composition.frames_per_second,
+                    composition.duration_seconds,
+                );
+                editor.name = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Imported Overlay".into());
+                editor.selected_layer_id = composition.layers.last().map(|l| l.id);
+                editor.composition = composition;
+                self.overlay_editor = editor;
+                self.app_mode = AppMode::EditOverlay;
+                self.chrome.import_report.open(report);
+            }
+            Err(e) => self
+                .toasts
+                .error(format!("Could not import {file_name}"), Some(e.to_string())),
+        }
     }
 
     /// File › Save As.
@@ -219,6 +295,7 @@ impl ZenocastApp {
             match purpose {
                 PickPurpose::OpenProject => self.open_project_with_feedback(path),
                 PickPurpose::SaveProjectAs => self.save_project_with_feedback(path),
+                PickPurpose::ImportGraphic => self.import_graphic(&path),
             }
         }
     }
@@ -388,6 +465,11 @@ impl ZenocastApp {
                 self.request_save_project_as();
             }
             ui.separator();
+            if ui.button("Import Lottie or PSD…").clicked() {
+                ui.close_menu();
+                self.request_import_graphic();
+            }
+            ui.separator();
             if ui.button("Save Program Screenshot").clicked() {
                 ui.close_menu();
                 self.save_screenshot(None, false);
@@ -447,15 +529,14 @@ impl ZenocastApp {
 
         ui.menu_button(RichText::new("View").color(TEXT_MUTED), |ui| {
             let mut studio = self.studio_mode;
-            if ui
-                .checkbox(&mut studio, "Studio Mode (Preview / Program)")
+            if crate::controls::check(ui, &mut studio, "Studio Mode")
                 .clicked()
             {
                 ui.close_menu();
                 self.toggle_studio_mode();
             }
             let mut stats = self.show_performance;
-            if ui.checkbox(&mut stats, "Performance Stats").clicked() {
+            if crate::controls::check(ui, &mut stats, "Performance Stats").clicked() {
                 self.show_performance = stats;
                 ui.close_menu();
             }
@@ -592,8 +673,53 @@ impl ZenocastApp {
             });
     }
 
+    /// Floating performance card (View › Performance Stats).
+    pub fn draw_performance_overlay(&mut self, ctx: &Context) {
+        if !self.show_performance {
+            return;
+        }
+        let sources = self.source_registry.read().count();
+        let stats = self
+            .outputs
+            .streaming_stats()
+            .or_else(|| self.outputs.recording_stats());
+        egui::Area::new(egui::Id::new("zc_perf"))
+            .anchor(Align2::RIGHT_TOP, vec2(-16.0, 56.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::SURFACE_2)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(220.0);
+                        let row = |ui: &mut Ui, k: &str, v: String| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(k).size(12.0).color(TEXT_MUTED));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(v).size(12.0).color(TEXT));
+                                });
+                            });
+                        };
+                        let fps = self.chrome.render_fps.max(0.01);
+                        row(ui, "Render", format!("{fps:.0} fps"));
+                        row(ui, "Frame time", format!("{:.1} ms", 1000.0 / fps));
+                        row(ui, "Sources", sources.to_string());
+                        row(ui, "Audio channels", self.audio_channels.len().to_string());
+                        if let Some(st) = stats {
+                            row(ui, "Encoder", format!("{:.0} fps · {:.2}×", st.encode_fps, st.speed));
+                            row(ui, "Bitrate", format!("{:.0} kb/s", st.bitrate_kbps));
+                            row(ui, "Dropped", format!("{:.1}%", st.dropped_percent()));
+                        }
+                    });
+            });
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
     /// Confirmation prompt and About window.
     pub fn draw_chrome_dialogs(&mut self, ctx: &Context) {
+        self.chrome.import_report.show(ctx);
         if let Some(action) = self.chrome.confirm {
             let (title, body, confirm) = match action {
                 ConfirmAction::NewProject => (

@@ -488,7 +488,7 @@ This log records major architectural and implementation choices, defaults select
   - Automatic detection of unclean process terminations on subsequent launches with project state restoration.
 - **Studio Log Viewer & Performance HUD (`zeno-ui`)**:
   - `LogRingBuffer` with severity filtering, live text query search, and auto-scroll adhering to flat neutral theme tokens.
-  - `PerformanceOverlay`: Live telemetry HUD displaying FPS, compositor time (target < 4ms), dropped frame percentage (target < 0.1%), encoder bitrate, audio drift, and memory footprint.
+  - Performance Stats overlay (View → Performance Stats): render FPS, frame time, source and audio-channel counts, and live encoder statistics.
 - **M18 Acceptance Validation**: Verified via `tests/hardening_test.rs`:
   - SRT URL parsing and MPEG-TS FFmpeg arguments validated.
   - Multi-stream tee multiplexing with fault isolation verified.

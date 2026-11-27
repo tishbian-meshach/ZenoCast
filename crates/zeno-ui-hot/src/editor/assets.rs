@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use egui::{
-    vec2, Align2, Button, CornerRadius, CursorIcon, Id, LayerId as EguiLayerId, Order, Rect, Sense,
+    vec2, Align2, CornerRadius, CursorIcon, Id, LayerId as EguiLayerId, Order, Rect, Sense,
     Stroke, StrokeKind, Ui,
 };
 use zeno_engine::AssetKind;
@@ -11,7 +11,7 @@ use zeno_engine::AssetKind;
 use crate::editor::state::OverlayEditor;
 use crate::icon::grip_handle;
 use crate::theme::{
-    ACCENT, AMBER_WARN, BORDER_WIDTH, CORNER_RADIUS, GRID_UNIT, ROW_HEIGHT_LIST, SURFACE_0,
+    ACCENT, BORDER_WIDTH, CORNER_RADIUS, GRID_UNIT, ROW_HEIGHT_LIST, SURFACE_0,
     SURFACE_1, SURFACE_2, TEXT, TEXT_MUTED,
 };
 
@@ -39,10 +39,10 @@ pub fn ui_assets_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
 
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            if ui.button("+ Import Media...").clicked() {
+            if ui.button("Import media…").clicked() {
                 let picked = rfd::FileDialog::new()
                     .add_filter(
-                        "Supported Media (*.png, *.jpg, *.jpeg, *.gif, *.webp, *.mp4, *.mov, *.webm, *.wav, *.mp3, *.ttf, *.otf)",
+                        "Media",
                         &[
                             "png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm", "wav",
                             "mp3", "ttf", "otf",
@@ -101,12 +101,12 @@ pub fn ui_assets_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                     format!("{:.1} KB", (asset.size_bytes as f64 / 1024.0).max(0.1))
                 };
 
-                let (badge_text, badge_color) = match asset.kind {
-                    AssetKind::Image => ("[IMG]", ACCENT),
-                    AssetKind::Video => ("[VID]", AMBER_WARN),
-                    AssetKind::Audio => ("[AUD]", TEXT_MUTED),
-                    AssetKind::Font => ("[FONT]", TEXT),
-                    AssetKind::Model3D => ("[3D]", ACCENT),
+                let kind_icon = match asset.kind {
+                    AssetKind::Image => crate::icon::IconKind::Image,
+                    AssetKind::Video => crate::icon::IconKind::Film,
+                    AssetKind::Audio => crate::icon::IconKind::Volume2,
+                    AssetKind::Font => crate::icon::IconKind::Type,
+                    AssetKind::Model3D => crate::icon::IconKind::Orbit,
                 };
 
                 let item_resp = egui::Frame::NONE
@@ -165,17 +165,26 @@ pub fn ui_assets_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                                 }
                             }
 
-                            ui.colored_label(badge_color, badge_text);
+                            let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                            crate::icon::paint_lucide_icon(
+                                ui.painter(),
+                                kind_icon,
+                                ir,
+                                Stroke::new(1.5_f32, TEXT_MUTED),
+                            );
 
                             ui.vertical(|ui| {
-                                ui.label(&clean_name);
-                                ui.colored_label(TEXT_MUTED, size_text);
+                                ui.add(egui::Label::new(egui::RichText::new(&clean_name).color(TEXT)).truncate());
+                                ui.label(egui::RichText::new(size_text).size(11.0).color(TEXT_MUTED));
                             });
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let btn = ui.add(Button::new("+ Add").small());
+                                    let btn = crate::icon::IconButton::new(crate::icon::IconKind::Plus)
+                                        .ghost(true)
+                                        .size(vec2(24.0, 24.0))
+                                        .show(ui);
                                     crate::icon::show_aligned_tooltip(
                                         ui,
                                         &btn,

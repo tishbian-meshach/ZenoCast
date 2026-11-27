@@ -9,14 +9,15 @@
 //!
 //! Visual styling adheres strictly to Section 7 & 12 design tokens.
 
-use egui::{vec2, Align, Button, Context, CornerRadius, Frame, Layout, Margin, Stroke, Window};
+use egui::{vec2, Align, Context, Layout, RichText, Sense, Stroke, Window};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 use crate::settings::StudioSettings;
+use crate::icon::{IconButton, IconKind};
 use crate::theme::{
-    ACCENT, AMBER_WARN, BORDER_WIDTH, BUTTON_HEIGHT, CORNER_RADIUS, GRID_UNIT, SURFACE_2,
-    SURFACE_3, TEXT, TEXT_MUTED,
+    self, strong, ACCENT, AMBER_WARN, BORDER, GRID_UNIT, SURFACE_1, TEXT, TEXT_FAINT,
+    TEXT_MUTED,
 };
 use zeno_audio::wasapi::enumerate_audio_devices;
 use zeno_media::DeviceManager;
@@ -389,6 +390,254 @@ impl FirstRunWizard {
         settings.output.stream_key = self.destination.stream_key.clone();
     }
 
+    /// Numbered step indicator.
+    fn stepper(&self, ui: &mut egui::Ui) {
+        const STEPS: [(&str, WizardStep); 5] = [
+            ("Welcome", WizardStep::Welcome),
+            ("Devices", WizardStep::Hardware),
+            ("Encoder", WizardStep::EncoderBenchmark),
+            ("Destination", WizardStep::Destination),
+            ("Review", WizardStep::Summary),
+        ];
+        let current = STEPS.iter().position(|(_, s)| *s == self.step).unwrap_or(0);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+        let p = ui.painter();
+        let seg = rect.width() / STEPS.len() as f32;
+        for (i, (label, _)) in STEPS.iter().enumerate() {
+            let cx = rect.left() + seg * (i as f32 + 0.5);
+            let c = egui::pos2(cx, rect.top() + 12.0);
+            if i + 1 < STEPS.len() {
+                p.line_segment(
+                    [egui::pos2(cx + 14.0, c.y), egui::pos2(cx + seg - 14.0, c.y)],
+                    Stroke::new(1.5_f32, if i < current { ACCENT } else { BORDER }),
+                );
+            }
+            let (fill, stroke, text_col) = if i < current {
+                (ACCENT, ACCENT, TEXT)
+            } else if i == current {
+                (SURFACE_1, ACCENT, ACCENT)
+            } else {
+                (SURFACE_1, BORDER, TEXT_FAINT)
+            };
+            p.circle(c, 10.0, fill, Stroke::new(1.5_f32, stroke));
+            p.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                format!("{}", i + 1),
+                strong(11.0),
+                text_col,
+            );
+            p.text(
+                egui::pos2(cx, rect.top() + 34.0),
+                egui::Align2::CENTER_CENTER,
+                *label,
+                egui::FontId::proportional(12.0),
+                if i == current { TEXT } else { TEXT_MUTED },
+            );
+        }
+    }
+
+    fn step_body(&mut self, ui: &mut egui::Ui) {
+        let title = |ui: &mut egui::Ui, t: &str, sub: &str| {
+            ui.label(RichText::new(t).font(strong(16.0)).color(TEXT));
+            ui.label(RichText::new(sub).color(TEXT_MUTED));
+            ui.add_space(8.0);
+        };
+        let row = |ui: &mut egui::Ui, k: &str, v: String| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(170.0, 22.0), Sense::hover());
+                ui.painter().text(
+                    r.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    k,
+                    egui::FontId::proportional(13.0),
+                    TEXT_MUTED,
+                );
+                ui.label(RichText::new(v).color(TEXT));
+            });
+        };
+        match self.step {
+            WizardStep::Welcome => {
+                title(
+                    ui,
+                    "Welcome to Zenocast",
+                    "Live production and motion graphics in one studio.",
+                );
+                theme::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (h, d) in [
+                        ("Devices", "Find your displays, cameras and audio interfaces."),
+                        ("Encoder", "Benchmark the encoders on this machine and pick the fastest."),
+                        ("Destination", "Choose where you stream and paste your stream key."),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(110.0, 22.0), Sense::hover());
+                            ui.painter().text(
+                                r.left_center(),
+                                egui::Align2::LEFT_CENTER,
+                                h,
+                                strong(13.0),
+                                TEXT,
+                            );
+                            ui.label(RichText::new(d).color(TEXT_MUTED));
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Everything here can be changed later in Settings.")
+                        .color(TEXT_FAINT),
+                );
+            }
+            WizardStep::Hardware => {
+                title(ui, "Devices", "What Zenocast found on this machine.");
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    let groups: [(&str, Vec<String>); 3] = [
+                        (
+                            "Displays",
+                            self.inventory
+                                .displays
+                                .iter()
+                                .map(|d| format!("{}  ·  {}×{} @ {} Hz", d.name, d.width, d.height, d.refresh_rate_hz))
+                                .collect(),
+                        ),
+                        (
+                            "Cameras",
+                            self.inventory
+                                .cameras
+                                .iter()
+                                .map(|c| format!("{}  ·  up to {}×{} @ {} fps", c.name, c.max_width, c.max_height, c.max_fps))
+                                .collect(),
+                        ),
+                        (
+                            "Microphones",
+                            self.inventory
+                                .microphones
+                                .iter()
+                                .map(|a| format!("{}  ·  {} Hz, {} ch", a.name, a.sample_rate_hz, a.channels))
+                                .collect(),
+                        ),
+                    ];
+                    for (name, items) in groups {
+                        theme::section_label(ui, name);
+                        theme::card().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if items.is_empty() {
+                                ui.label(RichText::new("None detected").color(TEXT_FAINT));
+                            }
+                            for it in items {
+                                ui.label(RichText::new(it).color(TEXT));
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            }
+            WizardStep::EncoderBenchmark => {
+                title(
+                    ui,
+                    "Encoder",
+                    "Recommended settings based on a short encode benchmark.",
+                );
+                theme::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(170.0, 22.0), Sense::hover());
+                        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, "Encoder", egui::FontId::proportional(13.0), TEXT_MUTED);
+                        ui.label(RichText::new(&self.recommendation.encoder_label).font(strong(13.0)).color(TEXT));
+                        if self.recommendation.is_hardware {
+                            theme::badge(ui, "HARDWARE", ACCENT, theme::ACCENT_SOFT);
+                        } else {
+                            theme::badge(ui, "SOFTWARE", AMBER_WARN, theme::with_alpha(AMBER_WARN, 30));
+                        }
+                    });
+                    row(ui, "Benchmark", format!("{:.0} fps", self.recommendation.benchmark_fps));
+                    row(
+                        ui,
+                        "Output",
+                        format!(
+                            "{}×{} @ {:.0} fps",
+                            self.recommendation.output_width,
+                            self.recommendation.output_height,
+                            self.recommendation.output_fps
+                        ),
+                    );
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(170.0, 22.0), Sense::hover());
+                        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, "Video bitrate", egui::FontId::proportional(13.0), TEXT_MUTED);
+                        ui.add(
+                            egui::Slider::new(&mut self.recommendation.video_bitrate_kbps, 2500..=12000)
+                                .suffix(" kbps"),
+                        );
+                    });
+                });
+            }
+            WizardStep::Destination => {
+                title(ui, "Destination", "Where your stream goes. You can add more outputs later.");
+                theme::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(130.0, 26.0), Sense::hover());
+                        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, "Service", egui::FontId::proportional(13.0), TEXT_MUTED);
+                        egui::ComboBox::from_id_salt("wizard_service")
+                            .width(ui.available_width() - 4.0)
+                            .selected_text(&self.destination.service_name)
+                            .show_ui(ui, |ui| {
+                                for (name, url) in [
+                                    ("YouTube Live", "rtmp://a.rtmp.youtube.com/live2"),
+                                    ("Twitch", "rtmp://live.twitch.tv/app"),
+                                    ("Kick", "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app"),
+                                    ("Custom RTMP", "rtmp://localhost:1935/live"),
+                                    ("Low-Latency SRT", "srt://127.0.0.1:9000?mode=caller"),
+                                ] {
+                                    if ui
+                                        .selectable_value(&mut self.destination.service_name, name.into(), name)
+                                        .clicked()
+                                    {
+                                        self.destination.server_url = url.into();
+                                    }
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(130.0, 26.0), Sense::hover());
+                        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, "Server", egui::FontId::proportional(13.0), TEXT_MUTED);
+                        ui.add(theme::text_field(&mut self.destination.server_url, ui.available_width()));
+                    });
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(130.0, 26.0), Sense::hover());
+                        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, "Stream key", egui::FontId::proportional(13.0), TEXT_MUTED);
+                        ui.add(
+                            theme::text_field(&mut self.destination.stream_key, ui.available_width())
+                                .password(true)
+                                .hint_text("Paste from your dashboard"),
+                        );
+                    });
+                });
+            }
+            WizardStep::Summary => {
+                title(ui, "Review", "Apply these settings to finish.");
+                theme::card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    row(
+                        ui,
+                        "Output",
+                        format!(
+                            "{}×{} @ {:.0} fps",
+                            self.recommendation.output_width,
+                            self.recommendation.output_height,
+                            self.recommendation.output_fps
+                        ),
+                    );
+                    row(ui, "Encoder", self.recommendation.encoder_label.clone());
+                    row(ui, "Video bitrate", format!("{} kbps", self.recommendation.video_bitrate_kbps));
+                    row(ui, "Audio", format!("AAC {} kbps, 48 kHz stereo", self.recommendation.audio_bitrate_kbps));
+                    row(ui, "Destination", self.destination.service_name.clone());
+                });
+            }
+        }
+    }
+
     /// Renders the wizard UI modal dialog. Returns true when configuration is applied.
     pub fn ui(&mut self, ctx: &Context, settings: &mut StudioSettings) -> bool {
         if !self.is_open {
@@ -403,174 +652,79 @@ impl FirstRunWizard {
         crate::chrome::modal_backdrop(ctx);
 
         Window::new("Setup Wizard")
+            .id(egui::Id::new("zc_setup_wizard"))
             .collapsible(false)
             .resizable(false)
-            .open(&mut open)
+            .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .fixed_size(vec2(640.0, 480.0))
+            .fixed_size(vec2(640.0, 470.0))
             .show(ctx, |ui| {
-                ui.add_space(GRID_UNIT);
-
-                // Step progress bar indicators
+                ui.spacing_mut().item_spacing = vec2(GRID_UNIT, GRID_UNIT);
                 ui.horizontal(|ui| {
-                    let steps = [
-                        ("1. Welcome", WizardStep::Welcome),
-                        ("2. Hardware", WizardStep::Hardware),
-                        ("3. Encoder", WizardStep::EncoderBenchmark),
-                        ("4. Destination", WizardStep::Destination),
-                        ("5. Complete", WizardStep::Summary),
-                    ];
-
-                    for (label, s) in steps {
-                        let is_active = self.step == s;
-                        let text_color = if is_active { ACCENT } else { TEXT_MUTED };
-                        ui.colored_label(text_color, label);
-                        ui.add_space(GRID_UNIT);
-                    }
+                    ui.label(RichText::new("Set up Zenocast").font(strong(17.0)).color(TEXT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if IconButton::new(IconKind::X)
+                            .ghost(true)
+                            .tooltip("Skip setup (Esc)")
+                            .show(ui)
+                            .clicked()
+                        {
+                            open = false;
+                        }
+                    });
                 });
+                ui.add_space(4.0);
+                self.stepper(ui);
+                ui.add_space(14.0);
+
+                let body_h = (ui.available_height() - 48.0).max(200.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), body_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_min_height(body_h);
+                        self.step_body(ui);
+                    },
+                );
 
                 ui.separator();
-                ui.add_space(GRID_UNIT);
-
-                // Main wizard page content
-                match self.step {
-                    WizardStep::Welcome => {
-                        ui.heading("Welcome to Zenocast");
-                        ui.add_space(GRID_UNIT);
-                        ui.label("Zenocast delivers integrated esports motion graphics, multi-camera capture, and hardware-accelerated broadcast streaming in a single unified desktop application.");
-                        ui.add_space(GRID_UNIT);
-                        ui.label("This setup wizard will detect your capture hardware, benchmark your GPU video encoders, and configure optimal resolution and bitrate settings.");
-                    }
-                    WizardStep::Hardware => {
-                        ui.heading("Hardware Device Detection");
-                        ui.add_space(GRID_UNIT);
-
-                        Frame::new()
-                            .fill(SURFACE_2)
-                            .stroke(Stroke::new(BORDER_WIDTH, SURFACE_3))
-                            .corner_radius(CornerRadius::same(CORNER_RADIUS as u8))
-                            .inner_margin(Margin::same((GRID_UNIT * 1.5) as i8))
-                            .show(ui, |ui| {
-                                ui.colored_label(TEXT, "[OK] Displays & Monitors Detected:");
-                                for d in &self.inventory.displays {
-                                    ui.label(format!("  - {} ({}x{} @ {}Hz)", d.name, d.width, d.height, d.refresh_rate_hz));
-                                }
-
-                                ui.add_space(GRID_UNIT);
-                                ui.colored_label(TEXT, "[OK] Webcams & Capture Cards Detected:");
-                                for c in &self.inventory.cameras {
-                                    ui.label(format!("  - {} (Max {}x{} @ {}fps)", c.name, c.max_width, c.max_height, c.max_fps));
-                                }
-
-                                ui.add_space(GRID_UNIT);
-                                ui.colored_label(TEXT, "[OK] Audio Ingest Interfaces:");
-                                for a in &self.inventory.microphones {
-                                    ui.label(format!("  - {} ({}Hz, {}ch)", a.name, a.sample_rate_hz, a.channels));
-                                }
-                            });
-                    }
-                    WizardStep::EncoderBenchmark => {
-                        ui.heading("Hardware Encoder Benchmark");
-                        ui.add_space(GRID_UNIT);
-
-                        Frame::new()
-                            .fill(SURFACE_2)
-                            .stroke(Stroke::new(BORDER_WIDTH, SURFACE_3))
-                            .corner_radius(CornerRadius::same(CORNER_RADIUS as u8))
-                            .inner_margin(Margin::same((GRID_UNIT * 1.5) as i8))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label("Recommended Video Codec:");
-                                    let badge_color = if self.recommendation.is_hardware { TEXT } else { AMBER_WARN };
-                                    ui.colored_label(badge_color, &self.recommendation.encoder_label);
-                                });
-
-                                ui.horizontal(|ui| {
-                                    ui.label("Encoder Throughput Benchmark:");
-                                    ui.colored_label(TEXT, format!("{:.1} FPS", self.recommendation.benchmark_fps));
-                                });
-
-                                ui.horizontal(|ui| {
-                                    ui.label("Recommended Canvas Resolution:");
-                                    ui.colored_label(ACCENT, format!("{}x{} @ {:.0} FPS", self.recommendation.output_width, self.recommendation.output_height, self.recommendation.output_fps));
-                                });
-
-                                ui.horizontal(|ui| {
-                                    ui.label("Suggested Video Bitrate:");
-                                    ui.add(egui::Slider::new(&mut self.recommendation.video_bitrate_kbps, 2500..=12000).suffix(" kbps"));
-                                });
-                            });
-                    }
-                    WizardStep::Destination => {
-                        ui.heading("Primary Broadcast Destination");
-                        ui.add_space(GRID_UNIT);
-
-                        egui::ComboBox::from_label("Service Platform")
-                            .selected_text(&self.destination.service_name)
-                            .show_ui(ui, |ui| {
-                                if ui.selectable_value(&mut self.destination.service_name, "YouTube Live".into(), "YouTube Live").clicked() {
-                                    self.destination.server_url = "rtmp://a.rtmp.youtube.com/live2".into();
-                                }
-                                if ui.selectable_value(&mut self.destination.service_name, "Twitch".into(), "Twitch").clicked() {
-                                    self.destination.server_url = "rtmp://live.twitch.tv/app".into();
-                                }
-                                if ui.selectable_value(&mut self.destination.service_name, "Kick".into(), "Kick").clicked() {
-                                    self.destination.server_url = "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app".into();
-                                }
-                                if ui.selectable_value(&mut self.destination.service_name, "Custom RTMP".into(), "Custom RTMP").clicked() {
-                                    self.destination.server_url = "rtmp://localhost:1935/live".into();
-                                }
-                                if ui.selectable_value(&mut self.destination.service_name, "Low-Latency SRT".into(), "Low-Latency SRT").clicked() {
-                                    self.destination.server_url = "srt://127.0.0.1:9000?mode=caller".into();
-                                }
-                            });
-
-                        ui.add_space(GRID_UNIT);
-                        ui.label("Server Endpoint URL:");
-                        ui.text_edit_singleline(&mut self.destination.server_url);
-
-                        ui.add_space(GRID_UNIT);
-                        ui.label("Stream Key / Passphrase:");
-                        ui.add(egui::TextEdit::singleline(&mut self.destination.stream_key).password(true));
-                    }
-                    WizardStep::Summary => {
-                        ui.heading("Setup Complete - Ready to Broadcast");
-                        ui.add_space(GRID_UNIT);
-
-                        Frame::new()
-                            .fill(SURFACE_2)
-                            .stroke(Stroke::new(BORDER_WIDTH, SURFACE_3))
-                            .corner_radius(CornerRadius::same(CORNER_RADIUS as u8))
-                            .inner_margin(Margin::same((GRID_UNIT * 1.5) as i8))
-                            .show(ui, |ui| {
-                                ui.colored_label(TEXT, "Configuration Summary:");
-                                ui.label(format!("- Output: {}x{} @ {:.0} fps", self.recommendation.output_width, self.recommendation.output_height, self.recommendation.output_fps));
-                                ui.label(format!("- Encoder: {}", self.recommendation.encoder_label));
-                                ui.label(format!("- Video Bitrate: {} kbps", self.recommendation.video_bitrate_kbps));
-                                ui.label(format!("- Audio Master: {} kbps AAC (48000 Hz stereo)", self.recommendation.audio_bitrate_kbps));
-                                ui.label(format!("- Destination: {}", self.destination.service_name));
-                            });
-                    }
-                }
-
-                ui.add_space(GRID_UNIT * 2.0);
-
-                // Footer action buttons
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.step == WizardStep::Summary {
-                        if ui.add_sized([160.0, BUTTON_HEIGHT], Button::new("Apply & Launch Studio")).clicked() {
+                        if crate::button::Button::new("Apply and open Studio")
+                            .primary()
+                            .show(ui)
+                            .clicked()
+                        {
                             self.apply_to_settings(settings);
                             self.is_completed = true;
                             self.is_open = false;
                             applied = true;
                         }
-                    } else if ui.add_sized([100.0, BUTTON_HEIGHT], Button::new("Next >")).clicked() {
+                    } else if crate::button::Button::new("Continue")
+                        .primary()
+                        .show(ui)
+                        .clicked()
+                    {
                         self.next();
                     }
-
-                    if self.step != WizardStep::Welcome && ui.add_sized([100.0, BUTTON_HEIGHT], Button::new("< Back")).clicked() {
+                    if self.step != WizardStep::Welcome
+                        && crate::button::Button::new("Back")
+                            .secondary()
+                            .show(ui)
+                            .clicked()
+                    {
                         self.back();
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if crate::button::Button::new("Skip")
+                            .ghost()
+                            .tooltip("Close the wizard and keep current settings")
+                            .show(ui)
+                            .clicked()
+                        {
+                            open = false;
+                        }
+                    });
                 });
             });
 

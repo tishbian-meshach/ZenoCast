@@ -352,9 +352,10 @@ pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) -> egui::R
     resp
 }
 
-/// A single-line text field with comfortable padding and the given width.
+/// A single-line text field with comfortable padding; `width` is the outer width,
+/// including the inner margin, so `ui.available_width()` fits exactly.
 pub fn text_field<'a>(text: &'a mut String, width: f32) -> egui::TextEdit<'a> {
     egui::TextEdit::singleline(text)
-        .desired_width(width)
+        .desired_width((width - 16.0).max(24.0))
         .margin(Margin::symmetric(8, 6))
 }

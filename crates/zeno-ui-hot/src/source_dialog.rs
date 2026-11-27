@@ -611,29 +611,54 @@ impl SourceDialogState {
                     self.close();
                 }
 
-                Window::new(title)
+                let mut close_clicked = false;
+                Window::new(title.clone())
+                    .id(egui::Id::new("zc_source_props"))
                     .collapsible(false)
-                    .resizable(true)
+                    .resizable(false)
+                    .title_bar(false)
                     .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-                    .default_size(vec2(540.0, 520.0))
+                    .min_width(540.0)
+                    .max_width(540.0)
                     .show(ctx, |ui| {
                         ui.spacing_mut().item_spacing = vec2(GRID_UNIT, GRID_UNIT);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(&title)
+                                    .font(crate::theme::strong(17.0))
+                                    .color(TEXT),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if crate::icon::IconButton::new(IconKind::X)
+                                        .ghost(true)
+                                        .tooltip("Close (Esc)")
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        close_clicked = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(6.0);
 
                         // Error notification banner if any validation fails
                         if let Some(ref err) = self.error_message {
-                            ui.colored_label(RED_LIVE, format!("WARNING: {}", err));
+                            ui.colored_label(RED_LIVE, err.to_string());
                             ui.add_space(4.0);
                         }
 
                         ui.horizontal(|ui| {
-                            ui.colored_label(TEXT, "Source Name:");
-                            ui.text_edit_singleline(&mut self.name);
+                            crate::controls::dialog_label(ui, "Source Name");
+                            ui.add(crate::theme::text_field(&mut self.name, ui.available_width()));
                         });
                         ui.separator();
 
                         match kind {
                             SourceKind::Color => {
-                                ui.colored_label(TEXT, "Fill Color (RGBA):");
+                                crate::controls::dialog_label(ui, "Fill Color (RGBA)");
                                 ui.horizontal(|ui| {
                                     let mut color_u8 = [
                                         (self.color_rgba[0] * 255.0) as u8,
@@ -655,7 +680,7 @@ impl SourceDialogState {
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Resolution:");
+                                    crate::controls::dialog_label(ui, "Resolution");
                                     ui.add(egui::DragValue::new(&mut self.width).prefix("Width: "));
                                     ui.add(
                                         egui::DragValue::new(&mut self.height).prefix("Height: "),
@@ -667,7 +692,7 @@ impl SourceDialogState {
                                 let displays = dev_mgr.list_displays();
 
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Monitor:");
+                                    crate::controls::dialog_label(ui, "Monitor");
                                     let current_name = displays
                                         .get(self.display_index)
                                         .map(|d| {
@@ -698,14 +723,14 @@ impl SourceDialogState {
                                         });
                                 });
 
-                                ui.checkbox(&mut self.capture_cursor, "Capture Mouse Cursor");
+                                crate::controls::check(ui, &mut self.capture_cursor, "Capture Mouse Cursor");
                             }
                             SourceKind::WindowCapture => {
                                 let dev_mgr = DeviceManager::new();
                                 let windows = dev_mgr.list_windows();
 
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Window:");
+                                    crate::controls::dialog_label(ui, "Window");
                                     let current = if self.window_title.is_empty() {
                                         "Select Window...".to_string()
                                     } else {
@@ -733,14 +758,14 @@ impl SourceDialogState {
                                         });
                                 });
 
-                                ui.checkbox(&mut self.capture_cursor, "Capture Mouse Cursor");
+                                crate::controls::check(ui, &mut self.capture_cursor, "Capture Mouse Cursor");
                             }
                             SourceKind::CameraFeed => {
                                 let dev_mgr = DeviceManager::new();
                                 let cameras = dev_mgr.list_cameras();
 
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Camera Device:");
+                                    crate::controls::dialog_label(ui, "Camera Device");
                                     let current = if self.camera_device.is_empty() {
                                         if let Some(first_cam) = cameras.first() {
                                             self.camera_device = first_cam.name.clone();
@@ -787,7 +812,7 @@ impl SourceDialogState {
                                 {
                                     if !selected_cam.formats.is_empty() {
                                         ui.horizontal(|ui| {
-                                            ui.colored_label(TEXT, "Resolution / Format:");
+                                            crate::controls::dialog_label(ui, "Resolution / Format");
                                             let cur_fmt = format!(
                                                 "{}x{} ({})",
                                                 self.width, self.height, selected_cam.formats[0].format_name
@@ -838,7 +863,7 @@ impl SourceDialogState {
 
                                 // File path picker row
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Media File:");
+                                    crate::controls::dialog_label(ui, "Media File");
                                     let display_path = if self.file_path.is_empty() {
                                         "No file selected".to_string()
                                     } else {
@@ -848,7 +873,7 @@ impl SourceDialogState {
                                 });
 
                                 ui.horizontal(|ui| {
-                                    if ui.button("Browse...").clicked() {
+                                    if ui.button("Browse…").clicked() {
                                         let dialog = rfd::FileDialog::new()
                                             .add_filter("Media Files", &["mp4", "mov", "mkv", "webm", "png", "jpg", "jpeg", "gif", "webp"])
                                             .add_filter("Video Files", &["mp4", "mov", "mkv", "webm"])
@@ -864,7 +889,7 @@ impl SourceDialogState {
                                         }
                                     }
 
-                                    let btn_mult = ui.button("Browse Multiple...");
+                                    let btn_mult = ui.button("Choose several…");
                                     crate::icon::show_aligned_tooltip(
                                         ui,
                                         &btn_mult,
@@ -949,7 +974,7 @@ impl SourceDialogState {
 
                                 if is_video || is_gif {
                                     ui.group(|ui| {
-                                        ui.colored_label(TEXT, "Transport & Playback:");
+                                        crate::controls::dialog_label(ui, "Transport & Playback");
                                         ui.horizontal(|ui| {
                                             let play_text = if self.is_playing { "Pause" } else { "Play" };
                                             if ui.button(play_text).clicked() {
@@ -959,10 +984,10 @@ impl SourceDialogState {
                                                 self.is_playing = false;
                                             }
                                         });
-                                        ui.checkbox(&mut self.looping, "Loop Playback Continuously");
+                                        crate::controls::check(ui, &mut self.looping, "Loop Playback Continuously");
                                         if is_video {
                                             ui.horizontal(|ui| {
-                                                ui.colored_label(TEXT, "Volume:");
+                                                crate::controls::dialog_label(ui, "Volume");
                                                 ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.5).text("Gain"));
                                             });
                                         }
@@ -970,7 +995,7 @@ impl SourceDialogState {
                                 }
 
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Scale Mode:");
+                                    crate::controls::dialog_label(ui, "Scale Mode");
                                     egui::ComboBox::from_id_salt("media_scale_mode")
                                         .selected_text(&self.scale_mode)
                                         .show_ui(ui, |ui| {
@@ -984,7 +1009,7 @@ impl SourceDialogState {
 
                                 if self.media_files.len() > 1 {
                                     ui.horizontal(|ui| {
-                                        ui.colored_label(TEXT, "Slideshow Interval:");
+                                        crate::controls::dialog_label(ui, "Slideshow Interval");
                                         ui.add(egui::Slider::new(&mut self.slideshow_interval_sec, 1.0..=60.0).text("sec"));
                                     });
                                 }
@@ -1014,9 +1039,9 @@ impl SourceDialogState {
                                 );
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT_MUTED, "Typeface");
+                                    crate::controls::dialog_label(ui, "Typeface");
                                     egui::ComboBox::from_id_salt("zc_font")
-                                        .width(200.0)
+                                        .width(240.0)
                                         .selected_text(self.font_family.clone())
                                         .show_ui(ui, |ui| {
                                             for f in zeno_media::FONT_FAMILIES {
@@ -1029,23 +1054,26 @@ impl SourceDialogState {
                                         });
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT_MUTED, "Align");
-                                    for (label, value) in
-                                        [("Left", "left"), ("Center", "center"), ("Right", "right")]
-                                    {
-                                        if ui
-                                            .selectable_label(self.text_align == value, label)
-                                            .clicked()
-                                        {
-                                            self.text_align = value.to_string();
-                                        }
+                                    crate::controls::dialog_label(ui, "Alignment");
+                                    let mut align: &str = match self.text_align.as_str() {
+                                        "left" => "left",
+                                        "right" => "right",
+                                        _ => "center",
+                                    };
+                                    if crate::controls::segmented(
+                                        ui,
+                                        &mut align,
+                                        &[("left", "Left"), ("center", "Center"), ("right", "Right")],
+                                    ) {
+                                        self.text_align = align.to_string();
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT_MUTED, "Size");
+                                    crate::controls::dialog_label(ui, "Size");
                                     ui.add(
                                         egui::Slider::new(&mut self.font_size, 12.0..=300.0)
-                                            .suffix(" px"),
+                                            .suffix(" px")
+                                            .step_by(1.0),
                                     );
                                 });
                                 let mut color_u8 = [
@@ -1055,7 +1083,7 @@ impl SourceDialogState {
                                     (self.color_rgba[3] * 255.0) as u8,
                                 ];
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT_MUTED, "Colour");
+                                    crate::controls::dialog_label(ui, "Color");
                                     if ui
                                         .color_edit_button_srgba_unmultiplied(&mut color_u8)
                                         .changed()
@@ -1069,15 +1097,21 @@ impl SourceDialogState {
                                     }
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT_MUTED, "Box");
-                                    ui.add(egui::DragValue::new(&mut self.width).prefix("W ").range(64..=7680));
-                                    ui.add(egui::DragValue::new(&mut self.height).prefix("H ").range(32..=4320));
+                                    crate::controls::dialog_label(ui, "Text box");
+                                    let mut w = self.width as f32;
+                                    let mut h = self.height as f32;
+                                    if crate::controls::number_field(ui, "W", &mut w, 110.0, 1.0, 64.0..=7680.0, "").changed() {
+                                        self.width = w.round() as u32;
+                                    }
+                                    if crate::controls::number_field(ui, "H", &mut h, 110.0, 1.0, 32.0..=4320.0, "").changed() {
+                                        self.height = h.round() as u32;
+                                    }
                                 });
                             }
                             SourceKind::AudioInput => {
                                 let (inputs, _) = zeno_audio::enumerate_audio_devices();
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Input Device:");
+                                    crate::controls::dialog_label(ui, "Input Device");
                                     let current = if self.audio_device.is_empty() {
                                         inputs
                                             .first()
@@ -1107,13 +1141,13 @@ impl SourceDialogState {
                                     ui.add(
                                         egui::Slider::new(&mut self.volume, 0.0..=1.0).text("Gain"),
                                     );
-                                    ui.checkbox(&mut self.muted, "Mute");
+                                    crate::controls::check(ui, &mut self.muted, "Mute");
                                 });
                             }
                             SourceKind::AudioOutput => {
                                 let (_, outputs) = zeno_audio::enumerate_audio_devices();
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "Loopback Device:");
+                                    crate::controls::dialog_label(ui, "Loopback Device");
                                     let current = if self.audio_device.is_empty() {
                                         outputs
                                             .first()
@@ -1143,12 +1177,12 @@ impl SourceDialogState {
                                     ui.add(
                                         egui::Slider::new(&mut self.volume, 0.0..=1.0).text("Gain"),
                                     );
-                                    ui.checkbox(&mut self.muted, "Mute");
+                                    crate::controls::check(ui, &mut self.muted, "Mute");
                                 });
                             }
                             SourceKind::Browser => {
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(TEXT, "URL:");
+                                    crate::controls::dialog_label(ui, "URL");
                                     ui.text_edit_singleline(&mut self.url);
                                 });
                                 ui.horizontal(|ui| {
@@ -1173,7 +1207,7 @@ impl SourceDialogState {
                         if let Some(ref src_id) = edit_source_id {
                             ui.add_space(GRID_UNIT);
                             ui.separator();
-                            ui.collapsing("Hotkeys (OBS Parity)", |ui| {
+                            ui.collapsing("Shortcuts", |ui| {
                                 let src_hk = registry.source_hotkeys.get(src_id).cloned().unwrap_or_default();
 
                                 // Mute / Unmute
@@ -1276,7 +1310,7 @@ impl SourceDialogState {
 
                         ui.add_space(GRID_UNIT * 2.0);
                         ui.separator();
-                        ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let confirm_label = if is_edit {
                                 "Apply Changes"
                             } else {
@@ -1376,9 +1410,12 @@ impl SourceDialogState {
                                 self.close();
                             }
 
+                            if Button::new("Cancel").secondary().show(ui).clicked() {
+                                self.close();
+                            }
                             if let Some(ref edit_id) = edit_source_id {
-                                if Button::new("Filters...")
-                                    .secondary()
+                                if Button::new("Filters…")
+                                    .ghost()
                                     .icon(IconKind::Filter)
                                     .tooltip("Open filter chain for this source")
                                     .show(ui)
@@ -1390,11 +1427,11 @@ impl SourceDialogState {
                                 }
                             }
 
-                            if Button::new("Cancel").ghost().show(ui).clicked() {
-                                self.close();
-                            }
                         });
                     });
+                if close_clicked {
+                    self.close();
+                }
             }
         }
 

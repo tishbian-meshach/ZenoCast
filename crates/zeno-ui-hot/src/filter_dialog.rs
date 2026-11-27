@@ -84,30 +84,65 @@ impl FilterDialogState {
             close_modal = true;
         }
 
-        let title = format!("Filters: {}", self.source_name);
-        Window::new(title)
+        crate::chrome::modal_backdrop(ctx);
+        Window::new("Filters")
+            .id(egui::Id::new("zc_filter_dialog"))
             .collapsible(false)
-            .resizable(true)
-            .default_size(vec2(680.0, 480.0))
+            .resizable(false)
+            .title_bar(false)
+            .fixed_size(vec2(760.0, 500.0))
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Filters")
+                            .font(crate::theme::strong(17.0))
+                            .color(TEXT),
+                    );
+                    ui.label(
+                        egui::RichText::new(&self.source_name)
+                            .size(14.0)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if IconButton::new(IconKind::X)
+                            .ghost(true)
+                            .tooltip("Close (Esc)")
+                            .show(ui)
+                            .clicked()
+                        {
+                            close_modal = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
                     // Left Column: Filter Stack List (width ~240px)
                     ui.allocate_ui_with_layout(
-                        vec2(240.0, ui.available_height() - 48.0),
+                        vec2(240.0, 400.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.label(egui::RichText::new("Filter Chain").strong());
+                            ui.set_min_size(vec2(240.0, 400.0));
+                            crate::theme::section_label(ui, "Chain");
                             ui.separator();
 
-                            egui::ScrollArea::vertical()
-                                .max_height(ui.available_height() - 40.0)
+                            egui::ScrollArea::vertical().id_salt("zc_filter_chain")
+                                .auto_shrink([false, false])
+                                .max_height(332.0)
                                 .show(ui, |ui| {
                                     if self.filters.is_empty() {
                                         ui.add_space(GRID_UNIT);
                                         ui.label(
-                                            egui::RichText::new("No filters applied")
+                                            egui::RichText::new("No filters yet")
                                                 .color(TEXT_MUTED),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Add color correction, chroma key, blur or audio \
+                                                 processing below.",
+                                            )
+                                            .size(11.5)
+                                            .color(crate::theme::TEXT_FAINT),
                                         );
                                     } else {
                                         let mut move_up_idx = None;
@@ -138,23 +173,38 @@ impl FilterDialogState {
                                                     filters_mutated = true;
                                                 }
 
-                                                // Selectable row name
-                                                let text = egui::RichText::new(&filter.name);
-                                                let text = if is_selected {
-                                                    text.strong().color(ACCENT)
-                                                } else if !filter.enabled {
-                                                    text.color(TEXT_MUTED)
-                                                } else {
-                                                    text.color(TEXT)
-                                                };
-
-                                                if ui
-                                                    .add(egui::SelectableLabel::new(
-                                                        is_selected,
-                                                        text,
-                                                    ))
-                                                    .clicked()
-                                                {
+                                                // Row name fills the remaining width.
+                                                let ctrl_w = 3.0 * 22.0;
+                                                let name_w = (ui.available_width() - ctrl_w).max(60.0);
+                                                let (r, resp) = ui.allocate_exact_size(
+                                                    vec2(name_w, 24.0),
+                                                    egui::Sense::click(),
+                                                );
+                                                if is_selected || resp.hovered() {
+                                                    ui.painter().rect_filled(
+                                                        r,
+                                                        egui::CornerRadius::same(4),
+                                                        if is_selected {
+                                                            crate::theme::ACCENT_SOFT
+                                                        } else {
+                                                            crate::theme::SURFACE_2
+                                                        },
+                                                    );
+                                                }
+                                                ui.painter().text(
+                                                    r.left_center() + vec2(6.0, 0.0),
+                                                    Align2::LEFT_CENTER,
+                                                    &filter.name,
+                                                    egui::FontId::proportional(13.0),
+                                                    if !filter.enabled {
+                                                        TEXT_MUTED
+                                                    } else if is_selected {
+                                                        ACCENT
+                                                    } else {
+                                                        TEXT
+                                                    },
+                                                );
+                                                if resp.clicked() {
                                                     self.selected_filter_idx = Some(idx);
                                                 }
 
@@ -216,11 +266,11 @@ impl FilterDialogState {
 
                             ui.separator();
                             // Add Filter Dropdown Menu
-                            ui.menu_button("+ Add Filter", |ui| {
+                            ui.menu_button("Add filter…", |ui| {
                                 ui.label(
-                                    egui::RichText::new("Video Effect Filters")
-                                        .strong()
-                                        .color(ACCENT),
+                                    egui::RichText::new("VIDEO")
+                                        .font(crate::theme::strong(10.5))
+                                        .color(TEXT_MUTED),
                                 );
                                 for kind in &[
                                     FilterKind::ColorCorrection,
@@ -241,9 +291,9 @@ impl FilterDialogState {
 
                                 ui.separator();
                                 ui.label(
-                                    egui::RichText::new("Audio DSP Filters")
-                                        .strong()
-                                        .color(ACCENT),
+                                    egui::RichText::new("AUDIO")
+                                        .font(crate::theme::strong(10.5))
+                                        .color(TEXT_MUTED),
                                 );
                                 for kind in &[
                                     FilterKind::Gain,
@@ -269,23 +319,27 @@ impl FilterDialogState {
 
                     // Right Column: Filter Properties Inspector
                     ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), ui.available_height() - 48.0),
+                        vec2(ui.available_width(), 400.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
+                            ui.set_min_size(vec2(ui.available_width(), 400.0));
                             if let Some(idx) = self.selected_filter_idx {
                                 if let Some(filter) = self.filters.filters.get_mut(idx) {
                                     ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new("Name:").strong());
-                                        if ui.text_edit_singleline(&mut filter.name).changed() {
+                                        crate::controls::dialog_label(ui, "Name");
+                                        if ui
+                                            .add(crate::theme::text_field(&mut filter.name, 220.0))
+                                            .changed()
+                                        {
                                             filters_mutated = true;
                                         }
-                                        if ui.checkbox(&mut filter.enabled, "Enabled").changed() {
+                                        if crate::controls::check(ui, &mut filter.enabled, "Enabled").changed() {
                                             filters_mutated = true;
                                         }
                                     });
                                     ui.separator();
 
-                                    egui::ScrollArea::vertical().show(ui, |ui| {
+                                    egui::ScrollArea::vertical().id_salt("zc_filter_settings").show(ui, |ui| {
                                         let mutated =
                                             render_filter_settings(ui, &mut filter.settings);
                                         if mutated {
@@ -338,11 +392,11 @@ impl FilterDialogState {
                     }
 
                     if let Some(ref msg) = self.copy_feedback {
-                        ui.colored_label(ACCENT, msg);
+                        ui.colored_label(TEXT_MUTED, msg);
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if Button::new("Close").primary().show(ui).clicked() {
+                        if Button::new("Done").primary().show(ui).clicked() {
                             close_modal = true;
                         }
                     });
@@ -379,11 +433,15 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
             gamma,
             opacity,
         } => {
-            ui.label(egui::RichText::new("Color Correction").strong());
+            ui.label(
+                egui::RichText::new("Color Correction")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Brightness:");
+                crate::controls::dialog_label(ui, "Brightness");
                 if ui
                     .add(egui::Slider::new(brightness, -1.0..=1.0).step_by(0.01))
                     .changed()
@@ -392,7 +450,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Contrast:");
+                crate::controls::dialog_label(ui, "Contrast");
                 if ui
                     .add(egui::Slider::new(contrast, 0.0..=2.0).step_by(0.01))
                     .changed()
@@ -401,7 +459,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Saturation:");
+                crate::controls::dialog_label(ui, "Saturation");
                 if ui
                     .add(egui::Slider::new(saturation, 0.0..=2.0).step_by(0.01))
                     .changed()
@@ -410,7 +468,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Hue Shift (°):");
+                crate::controls::dialog_label(ui, "Hue Shift (°)");
                 if ui
                     .add(egui::Slider::new(hue_shift, -180.0..=180.0).step_by(1.0))
                     .changed()
@@ -419,7 +477,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Gamma:");
+                crate::controls::dialog_label(ui, "Gamma");
                 if ui
                     .add(egui::Slider::new(gamma, 0.1..=3.0).step_by(0.01))
                     .changed()
@@ -428,7 +486,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Opacity:");
+                crate::controls::dialog_label(ui, "Opacity");
                 if ui
                     .add(egui::Slider::new(opacity, 0.0..=1.0).step_by(0.01))
                     .changed()
@@ -444,11 +502,15 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
             smoothness,
             spill_reduction,
         } => {
-            ui.label(egui::RichText::new("Chroma Key (Green/Blue Screen)").strong());
+            ui.label(
+                egui::RichText::new("Chroma Key (Green/Blue Screen)")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Key Color:");
+                crate::controls::dialog_label(ui, "Key Color");
                 let mut rgb = [key_color[0], key_color[1], key_color[2]];
                 if ui.color_edit_button_rgb(&mut rgb).changed() {
                     key_color[0] = rgb[0];
@@ -458,7 +520,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Similarity:");
+                crate::controls::dialog_label(ui, "Similarity");
                 if ui
                     .add(egui::Slider::new(similarity, 0.0..=1.0).step_by(0.01))
                     .changed()
@@ -467,7 +529,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Smoothness:");
+                crate::controls::dialog_label(ui, "Smoothness");
                 if ui
                     .add(egui::Slider::new(smoothness, 0.0..=1.0).step_by(0.01))
                     .changed()
@@ -476,7 +538,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Key Color Spill Reduction:");
+                crate::controls::dialog_label(ui, "Key Color Spill Reduction");
                 if ui
                     .add(egui::Slider::new(spill_reduction, 0.0..=1.0).step_by(0.01))
                     .changed()
@@ -487,11 +549,15 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
         }
 
         FilterSettings::Blur { radius } => {
-            ui.label(egui::RichText::new("Gaussian Blur").strong());
+            ui.label(
+                egui::RichText::new("Gaussian Blur")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Radius (px):");
+                crate::controls::dialog_label(ui, "Radius (px)");
                 if ui
                     .add(egui::Slider::new(radius, 1.0..=64.0).step_by(1.0))
                     .changed()
@@ -502,11 +568,15 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
         }
 
         FilterSettings::Sharpen { sharpness } => {
-            ui.label(egui::RichText::new("Sharpen").strong());
+            ui.label(
+                egui::RichText::new("Sharpen")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Sharpness:");
+                crate::controls::dialog_label(ui, "Sharpness");
                 if ui
                     .add(egui::Slider::new(sharpness, 0.0..=1.0).step_by(0.01))
                     .changed()
@@ -522,29 +592,33 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
             right,
             bottom,
         } => {
-            ui.label(egui::RichText::new("Crop / Pad").strong());
+            ui.label(
+                egui::RichText::new("Crop / Pad")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Left (px):");
+                crate::controls::dialog_label(ui, "Left (px)");
                 if ui.add(egui::DragValue::new(left).speed(1.0)).changed() {
                     mutated = true;
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Top (px):");
+                crate::controls::dialog_label(ui, "Top (px)");
                 if ui.add(egui::DragValue::new(top).speed(1.0)).changed() {
                     mutated = true;
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Right (px):");
+                crate::controls::dialog_label(ui, "Right (px)");
                 if ui.add(egui::DragValue::new(right).speed(1.0)).changed() {
                     mutated = true;
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Bottom (px):");
+                crate::controls::dialog_label(ui, "Bottom (px)");
                 if ui.add(egui::DragValue::new(bottom).speed(1.0)).changed() {
                     mutated = true;
                 }
@@ -552,28 +626,51 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
         }
 
         FilterSettings::Mask { path, invert } => {
-            ui.label(egui::RichText::new("Image Mask / Blend").strong());
+            ui.label(
+                egui::RichText::new("Image Mask / Blend")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Mask Image Path:");
-                if ui.text_edit_singleline(path).changed() {
+                crate::controls::dialog_label(ui, "Mask image");
+                if ui
+                    .add(
+                        crate::theme::text_field(path, (ui.available_width() - 84.0).max(120.0))
+                            .hint_text("PNG with alpha"),
+                    )
+                    .changed()
+                {
                     mutated = true;
+                }
+                if Button::new("Browse…").secondary().show(ui).clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                        .pick_file()
+                    {
+                        *path = p.to_string_lossy().to_string();
+                        mutated = true;
+                    }
                 }
             });
             ui.horizontal(|ui| {
-                if ui.checkbox(invert, "Invert Mask").changed() {
+                if crate::controls::check(ui, invert, "Invert mask").changed() {
                     mutated = true;
                 }
             });
         }
 
         FilterSettings::Gain { gain_db } => {
-            ui.label(egui::RichText::new("Audio Gain").strong());
+            ui.label(
+                egui::RichText::new("Audio Gain")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Gain (dB):");
+                crate::controls::dialog_label(ui, "Gain (dB)");
                 if ui
                     .add(egui::Slider::new(gain_db, -30.0..=30.0).step_by(0.1))
                     .changed()
@@ -590,11 +687,15 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
             release_ms,
             reduction_db,
         } => {
-            ui.label(egui::RichText::new("Noise Gate").strong());
+            ui.label(
+                egui::RichText::new("Noise Gate")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Close Threshold (dB):");
+                crate::controls::dialog_label(ui, "Close Threshold (dB)");
                 if ui
                     .add(egui::Slider::new(threshold_db, -60.0..=0.0).step_by(0.5))
                     .changed()
@@ -603,7 +704,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Attack (ms):");
+                crate::controls::dialog_label(ui, "Attack (ms)");
                 if ui
                     .add(egui::Slider::new(attack_ms, 0.1..=50.0).step_by(0.1))
                     .changed()
@@ -612,7 +713,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Hold (ms):");
+                crate::controls::dialog_label(ui, "Hold (ms)");
                 if ui
                     .add(egui::Slider::new(hold_ms, 0.0..=500.0).step_by(5.0))
                     .changed()
@@ -621,7 +722,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Release (ms):");
+                crate::controls::dialog_label(ui, "Release (ms)");
                 if ui
                     .add(egui::Slider::new(release_ms, 10.0..=1000.0).step_by(10.0))
                     .changed()
@@ -630,7 +731,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Reduction (dB):");
+                crate::controls::dialog_label(ui, "Reduction (dB)");
                 if ui
                     .add(egui::Slider::new(reduction_db, -80.0..=0.0).step_by(1.0))
                     .changed()
@@ -647,11 +748,15 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
             release_ms,
             makeup_gain_db,
         } => {
-            ui.label(egui::RichText::new("Compressor").strong());
+            ui.label(
+                egui::RichText::new("Compressor")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Threshold (dB):");
+                crate::controls::dialog_label(ui, "Threshold (dB)");
                 if ui
                     .add(egui::Slider::new(threshold_db, -40.0..=0.0).step_by(0.5))
                     .changed()
@@ -660,7 +765,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Ratio (x:1):");
+                crate::controls::dialog_label(ui, "Ratio (x:1)");
                 if ui
                     .add(egui::Slider::new(ratio, 1.0..=32.0).step_by(0.5))
                     .changed()
@@ -669,7 +774,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Attack (ms):");
+                crate::controls::dialog_label(ui, "Attack (ms)");
                 if ui
                     .add(egui::Slider::new(attack_ms, 0.1..=50.0).step_by(0.1))
                     .changed()
@@ -678,7 +783,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Release (ms):");
+                crate::controls::dialog_label(ui, "Release (ms)");
                 if ui
                     .add(egui::Slider::new(release_ms, 10.0..=1000.0).step_by(10.0))
                     .changed()
@@ -687,7 +792,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Output Gain (dB):");
+                crate::controls::dialog_label(ui, "Output Gain (dB)");
                 if ui
                     .add(egui::Slider::new(makeup_gain_db, 0.0..=30.0).step_by(0.5))
                     .changed()
@@ -701,11 +806,15 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
             threshold_db,
             release_ms,
         } => {
-            ui.label(egui::RichText::new("Limiter").strong());
+            ui.label(
+                egui::RichText::new("Limiter")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Threshold (dB):");
+                crate::controls::dialog_label(ui, "Threshold (dB)");
                 if ui
                     .add(egui::Slider::new(threshold_db, -20.0..=0.0).step_by(0.1))
                     .changed()
@@ -714,7 +823,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Release (ms):");
+                crate::controls::dialog_label(ui, "Release (ms)");
                 if ui
                     .add(egui::Slider::new(release_ms, 10.0..=500.0).step_by(5.0))
                     .changed()
@@ -729,11 +838,15 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
             mid_gain_db,
             high_gain_db,
         } => {
-            ui.label(egui::RichText::new("3-Band Equalizer").strong());
+            ui.label(
+                egui::RichText::new("3-Band Equalizer")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Low Gain (100 Hz, dB):");
+                crate::controls::dialog_label(ui, "Low Gain (100 Hz, dB)");
                 if ui
                     .add(egui::Slider::new(low_gain_db, -15.0..=15.0).step_by(0.5))
                     .changed()
@@ -742,7 +855,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Mid Gain (1 kHz, dB):");
+                crate::controls::dialog_label(ui, "Mid Gain (1 kHz, dB)");
                 if ui
                     .add(egui::Slider::new(mid_gain_db, -15.0..=15.0).step_by(0.5))
                     .changed()
@@ -751,7 +864,7 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("High Gain (8 kHz, dB):");
+                crate::controls::dialog_label(ui, "High Gain (8 kHz, dB)");
                 if ui
                     .add(egui::Slider::new(high_gain_db, -15.0..=15.0).step_by(0.5))
                     .changed()
@@ -762,11 +875,15 @@ fn render_filter_settings(ui: &mut egui::Ui, settings: &mut FilterSettings) -> b
         }
 
         FilterSettings::NoiseSuppression { suppress_level_db } => {
-            ui.label(egui::RichText::new("Noise Suppression (Spectral Subtraction)").strong());
+            ui.label(
+                egui::RichText::new("Noise Suppression (Spectral Subtraction)")
+                    .font(crate::theme::strong(14.0))
+                    .color(TEXT),
+            );
             ui.add_space(GRID_UNIT);
 
             ui.horizontal(|ui| {
-                ui.label("Suppression Level (dB):");
+                crate::controls::dialog_label(ui, "Suppression Level (dB)");
                 if ui
                     .add(egui::Slider::new(suppress_level_db, -60.0..=0.0).step_by(1.0))
                     .changed()

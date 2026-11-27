@@ -175,7 +175,7 @@ impl LogViewerPanel {
                 // Search query filter
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search_query)
-                        .hint_text("Filter logs...")
+                        .hint_text("Filter logs")
                         .desired_width(140.0),
                 );
 
@@ -183,7 +183,7 @@ impl LogViewerPanel {
                     self.buffer.clear();
                 }
 
-                ui.checkbox(&mut self.auto_scroll, "Auto-scroll");
+                crate::controls::check(ui, &mut self.auto_scroll, "Auto-scroll");
             });
 
             ui.add_space(GRID_UNIT);

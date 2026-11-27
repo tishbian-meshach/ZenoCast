@@ -103,18 +103,7 @@ impl OverlayEditor {
             history: CommandHistory::new(),
             selected_layer_id: None,
             clipboard_layer: None,
-            markers: vec![
-                TimelineMarker {
-                    time_seconds: 0.0,
-                    name: "Intro Start".into(),
-                    comment: None,
-                },
-                TimelineMarker {
-                    time_seconds: 1.0,
-                    name: "Loop Region".into(),
-                    comment: None,
-                },
-            ],
+            markers: Vec::new(),
             zoom: 1.0,
             live_texture: None,
             pan: Vec2::ZERO,

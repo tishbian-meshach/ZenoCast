@@ -77,7 +77,7 @@ pub fn ui_overlay_lifecycle_panel(manager: &mut LifecycleManager, ui: &mut Ui) {
                             }
 
                             // Ping-pong checkbox
-                            ui.checkbox(&mut controller.ping_pong, "Ping-Pong");
+                            crate::controls::check(ui, &mut controller.ping_pong, "Ping-Pong");
                         });
                     });
             }

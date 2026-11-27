@@ -17,10 +17,14 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
     ui.vertical(|ui| {
         // Viewport Header Controls (Zoom, Pan, Fit, Timecode)
         ui.horizontal(|ui| {
-            ui.label(format!(
-                "Canvas: {}x{}",
-                editor.composition.width, editor.composition.height
-            ));
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} × {}",
+                    editor.composition.width, editor.composition.height
+                ))
+                .size(12.5)
+                .color(crate::theme::TEXT_MUTED),
+            );
             ui.separator();
 
             if icon_button(ui, IconKind::Minus, "Zoom Out (-10%)").clicked() {
@@ -40,7 +44,11 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                     editor.clock.time(),
                     editor.composition.frames_per_second,
                 );
-                ui.colored_label(TEXT, format!("Time: {}", tc));
+                ui.label(
+                    egui::RichText::new(tc.to_string())
+                        .font(crate::theme::strong(12.5))
+                        .color(TEXT),
+                );
             });
         });
 
@@ -287,7 +295,7 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                         })
                         .unwrap_or_else(|| "Image".into());
 
-                    let badge_text = format!("[IMG] {}", filename);
+                    let badge_text = filename;
                     painter.text(
                         img_rect.center(),
                         Align2::CENTER_CENTER,

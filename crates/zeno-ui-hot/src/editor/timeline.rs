@@ -77,20 +77,20 @@ pub fn ui_timeline(editor: &mut OverlayEditor, mode: &mut TimelineMode, ui: &mut
 
             let cur_time = editor.clock.time();
             let dur = editor.composition.duration_seconds;
-            ui.label(format!("Time: {:.2}s / {:.2}s", cur_time, dur));
-
-            if ui
-                .selectable_label(*mode == TimelineMode::DopeSheet, "Dope Sheet")
-                .clicked()
-            {
-                *mode = TimelineMode::DopeSheet;
-            }
-            if ui
-                .selectable_label(*mode == TimelineMode::CurveEditor, "Curve Editor")
-                .clicked()
-            {
-                *mode = TimelineMode::CurveEditor;
-            }
+            ui.label(
+                egui::RichText::new(format!("{:.2} s / {:.2} s", cur_time, dur))
+                    .size(12.5)
+                    .color(crate::theme::TEXT_MUTED),
+            );
+            ui.separator();
+            crate::controls::segmented(
+                ui,
+                mode,
+                &[
+                    (TimelineMode::DopeSheet, "Keyframes"),
+                    (TimelineMode::CurveEditor, "Curves"),
+                ],
+            );
 
             ui.separator();
 
@@ -129,7 +129,8 @@ fn ui_dopesheet(editor: &mut OverlayEditor, ui: &mut Ui) {
 
     // Track headers on left (160px width)
     let header_width = 160.0;
-    let ruler_height = 28.0;
+    let ruler_height = 36.0;
+    let band_top = 20.0; // lifecycle band sits under the time labels
     let track_rect = Rect::from_min_max(
         Pos2::new(rect.min.x + header_width, rect.min.y + ruler_height),
         rect.max,
@@ -144,23 +145,27 @@ fn ui_dopesheet(editor: &mut OverlayEditor, ui: &mut Ui) {
 
     let pixels_per_second = track_rect.width() / dur;
 
-    // Draw second markers on ruler
-    let total_secs = dur.ceil() as i32;
-    for s in 0..=total_secs {
-        let x = track_rect.min.x + s as f32 * pixels_per_second;
-        if x <= track_rect.max.x {
-            painter.line_segment(
-                [
-                    Pos2::new(x, ruler_rect.min.y),
-                    Pos2::new(x, ruler_rect.max.y),
-                ],
-                Stroke::new(1.0_f32, SURFACE_3),
-            );
+    // Ruler: second labels with quarter-second minor ticks.
+    let quarters = (dur * 4.0).ceil() as i32;
+    for q in 0..=quarters {
+        let x = track_rect.min.x + q as f32 * 0.25 * pixels_per_second;
+        if x > track_rect.max.x {
+            break;
+        }
+        let major = q % 4 == 0;
+        painter.line_segment(
+            [
+                Pos2::new(x, ruler_rect.min.y + if major { 4.0 } else { 13.0 }),
+                Pos2::new(x, ruler_rect.min.y + band_top),
+            ],
+            Stroke::new(1.0_f32, if major { TEXT_MUTED } else { SURFACE_3 }),
+        );
+        if major {
             painter.text(
-                Pos2::new(x + 2.0, ruler_rect.min.y + 2.0),
+                Pos2::new(x + 4.0, ruler_rect.min.y + 3.0),
                 Align2::LEFT_TOP,
-                format!("{}s", s),
-                FontId::proportional(12.0),
+                format!("{}s", q / 4),
+                FontId::proportional(11.0),
                 TEXT_MUTED,
             );
         }
@@ -181,50 +186,50 @@ fn ui_dopesheet(editor: &mut OverlayEditor, ui: &mut Ui) {
 
     // Draw In Region (Neutral surface tint)
     let in_rect = Rect::from_min_max(
-        Pos2::new(track_rect.min.x, ruler_rect.min.y + 16.0),
+        Pos2::new(track_rect.min.x, ruler_rect.min.y + band_top),
         Pos2::new(in_x.min(track_rect.max.x), ruler_rect.max.y),
     );
     painter.rect_filled(in_rect, CornerRadius::ZERO, REGION_IN);
     painter.text(
-        Pos2::new(track_rect.min.x + 4.0, ruler_rect.min.y + 16.0),
-        Align2::LEFT_TOP,
-        "Intro",
-        FontId::proportional(12.0),
-        ACCENT,
+        Pos2::new(track_rect.min.x + 6.0, ruler_rect.min.y + band_top + 8.0),
+        Align2::LEFT_CENTER,
+        "IN",
+        crate::theme::strong(9.5),
+        TEXT_MUTED,
     );
 
     // Draw Loop Region (Neutral surface tint)
     let loop_rect = Rect::from_min_max(
         Pos2::new(
             in_x.clamp(track_rect.min.x, track_rect.max.x),
-            ruler_rect.min.y + 16.0,
+            ruler_rect.min.y + band_top,
         ),
         Pos2::new(loop_x.min(track_rect.max.x), ruler_rect.max.y),
     );
     painter.rect_filled(loop_rect, CornerRadius::ZERO, REGION_LOOP);
     painter.text(
-        Pos2::new(in_x + 4.0, ruler_rect.min.y + 16.0),
-        Align2::LEFT_TOP,
-        "Loop",
-        FontId::proportional(12.0),
-        AMBER_WARN,
+        Pos2::new(in_x + 6.0, ruler_rect.min.y + band_top + 8.0),
+        Align2::LEFT_CENTER,
+        "LOOP",
+        crate::theme::strong(9.5),
+        TEXT_MUTED,
     );
 
     // Draw Out Region (Neutral surface tint)
     let out_rect = Rect::from_min_max(
         Pos2::new(
             loop_x.clamp(track_rect.min.x, track_rect.max.x),
-            ruler_rect.min.y + 16.0,
+            ruler_rect.min.y + band_top,
         ),
         Pos2::new(track_rect.max.x, ruler_rect.max.y),
     );
     painter.rect_filled(out_rect, CornerRadius::ZERO, REGION_OUT);
     painter.text(
-        Pos2::new(loop_x + 4.0, ruler_rect.min.y + 16.0),
-        Align2::LEFT_TOP,
-        "Out",
-        FontId::proportional(12.0),
-        RED_LIVE,
+        Pos2::new(loop_x + 6.0, ruler_rect.min.y + band_top + 8.0),
+        Align2::LEFT_CENTER,
+        "OUT",
+        crate::theme::strong(9.5),
+        TEXT_MUTED,
     );
 
     // Draw In/Loop boundary marker handle
@@ -233,7 +238,7 @@ fn ui_dopesheet(editor: &mut OverlayEditor, ui: &mut Ui) {
             Pos2::new(in_x, ruler_rect.min.y),
             Pos2::new(in_x, rect.max.y),
         ],
-        Stroke::new(1.5_f32, ACCENT),
+        Stroke::new(1.0_f32, crate::theme::with_alpha(ACCENT, 110)),
     );
     let in_handle = [
         Pos2::new(in_x - 5.0, ruler_rect.min.y),
@@ -252,7 +257,7 @@ fn ui_dopesheet(editor: &mut OverlayEditor, ui: &mut Ui) {
             Pos2::new(loop_x, ruler_rect.min.y),
             Pos2::new(loop_x, rect.max.y),
         ],
-        Stroke::new(1.5_f32, AMBER_WARN),
+        Stroke::new(1.0_f32, crate::theme::with_alpha(AMBER_WARN, 110)),
     );
     let loop_handle = [
         Pos2::new(loop_x - 5.0, ruler_rect.min.y),
@@ -271,7 +276,7 @@ fn ui_dopesheet(editor: &mut OverlayEditor, ui: &mut Ui) {
         if mx >= track_rect.min.x && mx <= track_rect.max.x {
             painter.line_segment(
                 [Pos2::new(mx, ruler_rect.min.y), Pos2::new(mx, rect.max.y)],
-                Stroke::new(1.0_f32, AMBER_WARN),
+                Stroke::new(1.0_f32, crate::theme::with_alpha(TEXT_MUTED, 90)),
             );
             // Markers on a region boundary are already labelled by the region.
             let on_boundary = (mx - in_x).abs() < 6.0
@@ -279,11 +284,11 @@ fn ui_dopesheet(editor: &mut OverlayEditor, ui: &mut Ui) {
                 || (mx - track_rect.min.x).abs() < 6.0;
             if !on_boundary {
                 painter.text(
-                    Pos2::new(mx + 2.0, ruler_rect.min.y + 12.0),
+                    Pos2::new(mx + 4.0, ruler_rect.max.y + 2.0),
                     Align2::LEFT_TOP,
                     &marker.name,
-                    FontId::proportional(12.0),
-                    AMBER_WARN,
+                    FontId::proportional(11.0),
+                    TEXT_MUTED,
                 );
             }
         }

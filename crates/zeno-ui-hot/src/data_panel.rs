@@ -213,10 +213,7 @@ impl ZenocastApp {
                     let (rect, resp) = ui.allocate_exact_size(vec2(tile_w, tile_h), Sense::click());
                     let hovered = resp.hovered();
                     let (fill, stroke) = if on_program {
-                        (
-                            theme::with_alpha(RED_LIVE, 30),
-                            Stroke::new(1.5_f32, RED_LIVE),
-                        )
+                        (SURFACE_2, Stroke::new(1.5_f32, RED_LIVE))
                     } else if on_preview {
                         (SURFACE_2, Stroke::new(1.5_f32, GREEN_OK))
                     } else if hovered {
@@ -236,7 +233,7 @@ impl ZenocastApp {
                     // Number chip (scenes are also switchable with their number keys).
                     let chip =
                         egui::Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(22.0, 22.0));
-                    p.rect_filled(chip, CornerRadius::same(6), theme::with_alpha(TEXT, 14));
+                    p.rect_filled(chip, CornerRadius::same(6), SURFACE_3);
                     p.text(
                         chip.center(),
                         Align2::CENTER_CENTER,

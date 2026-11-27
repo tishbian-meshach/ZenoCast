@@ -122,11 +122,18 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
         }
 
         if layer_count == 0 {
+            ui.set_min_height(ui.available_height());
             ui.vertical_centered(|ui| {
-                ui.add_space(24.0);
-                ui.colored_label(
-                    TEXT_MUTED,
-                    "No layers yet — click + Text, + Shape, or import media",
+                ui.add_space(32.0);
+                ui.label(
+                    egui::RichText::new("No layers yet")
+                        .font(crate::theme::strong(13.5))
+                        .color(crate::theme::TEXT),
+                );
+                ui.label(
+                    egui::RichText::new("Add text, a shape or media\nwith the buttons above.")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
                 );
             });
             return;
@@ -219,8 +226,41 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                 }
 
                 // 3D toggle
-                let mode_3d_label = if is_3d { "[3D]" } else { "[2D]" };
-                if child_ui.selectable_label(is_3d, mode_3d_label).clicked() {
+                let (chip, chip_resp) =
+                    child_ui.allocate_exact_size(egui::vec2(26.0, 18.0), egui::Sense::click());
+                child_ui.painter().rect(
+                    chip,
+                    egui::CornerRadius::same(4),
+                    if is_3d {
+                        crate::theme::ACCENT_SOFT
+                    } else {
+                        crate::theme::TRANSPARENT
+                    },
+                    egui::Stroke::new(
+                        1.0_f32,
+                        if is_3d {
+                            crate::theme::ACCENT
+                        } else {
+                            crate::theme::BORDER_STRONG
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                child_ui.painter().text(
+                    chip.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "3D",
+                    crate::theme::strong(9.5),
+                    if is_3d {
+                        crate::theme::TEXT
+                    } else {
+                        crate::theme::TEXT_FAINT
+                    },
+                );
+                if chip_resp
+                    .on_hover_text(if is_3d { "3D layer: click for 2D" } else { "Make this a 3D layer" })
+                    .clicked()
+                {
                     editor.composition.layers[l_idx].is_3d = !is_3d;
                 }
 

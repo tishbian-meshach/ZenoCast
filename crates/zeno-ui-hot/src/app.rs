@@ -2687,6 +2687,8 @@ impl ZenocastApp {
                     self.chrome.confirm = None;
                 } else if self.show_settings {
                     self.show_settings = false;
+                } else if self.filter_dialog.is_open() {
+                    self.filter_dialog.close();
                 } else if self.source_dialog.is_open() {
                     self.source_dialog.close();
                 }
@@ -3103,87 +3105,73 @@ impl ZenocastApp {
                     }
                 }
                 AppMode::EditOverlay => {
-                    ui.vertical(|ui| {
-                        let total_height = ui.available_height();
-                        let top_height = (total_height * 0.65).max(200.0);
+                    // Fixed-rect layout: every panel gets an exact rectangle and clips to it,
+                    // so wide content can never push a panel off screen.
+                    let outer = ui.available_rect_before_wrap();
+                    ui.allocate_rect(outer, egui::Sense::hover());
+                    let full = outer.shrink(6.0);
+                    let gap = 6.0;
+                    let top_h = ((full.height() - gap) * 0.66).max(200.0);
+                    let left_w = 260.0_f32.min(full.width() * 0.22);
+                    let right_w = 340.0_f32.min(full.width() * 0.28);
+                    let top = egui::Rect::from_min_size(full.min, vec2(full.width(), top_h));
+                    let left = egui::Rect::from_min_size(top.min, vec2(left_w, top_h));
+                    let right = egui::Rect::from_min_max(
+                        egui::pos2(top.max.x - right_w, top.min.y),
+                        top.max,
+                    );
+                    let center = egui::Rect::from_min_max(
+                        egui::pos2(left.max.x + gap, top.min.y),
+                        egui::pos2(right.min.x - gap, top.max.y),
+                    );
+                    let bottom = egui::Rect::from_min_max(
+                        egui::pos2(full.min.x, top.max.y + gap),
+                        full.max,
+                    );
 
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), top_height),
-                            egui::Layout::left_to_right(egui::Align::Min),
-                            |ui| {
-                                let left_w = 280.0_f32.min(ui.available_width() * 0.28);
-                                ui.allocate_ui_with_layout(
-                                    vec2(left_w, top_height),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .selectable_label(
-                                                        self.overlay_editor.active_left_tab
-                                                            == LeftTab::Layers,
-                                                        "Layers",
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.overlay_editor.active_left_tab =
-                                                        LeftTab::Layers;
-                                                }
-                                                if ui
-                                                    .selectable_label(
-                                                        self.overlay_editor.active_left_tab
-                                                            == LeftTab::Assets,
-                                                        "Assets",
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.overlay_editor.active_left_tab =
-                                                        LeftTab::Assets;
-                                                }
-                                            });
-                                            ui.separator();
-                                            match self.overlay_editor.active_left_tab {
-                                                LeftTab::Layers => {
-                                                    ui_layers_panel(&mut self.overlay_editor, ui);
-                                                }
-                                                LeftTab::Assets => {
-                                                    ui_assets_panel(&mut self.overlay_editor, ui);
-                                                }
-                                            }
-                                        });
-                                    },
-                                );
-                                ui.separator();
-
-                                let canvas_w = (ui.available_width() - 320.0).max(300.0);
-                                ui.allocate_ui_with_layout(
-                                    vec2(canvas_w, top_height),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                                            ui_canvas(&mut self.overlay_editor, ui);
-                                        });
-                                    },
-                                );
-                                ui.separator();
-
-                                ui.allocate_ui_with_layout(
-                                    vec2(ui.available_width(), top_height),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                                            ui_properties_panel(&mut self.overlay_editor, ui);
-                                        });
-                                    },
-                                );
-                            },
+                    let panel = |ui: &mut egui::Ui, rect: egui::Rect, body: &mut dyn FnMut(&mut egui::Ui)| {
+                        ui.painter().rect(
+                            rect,
+                            egui::CornerRadius::same(6),
+                            crate::theme::SURFACE_1,
+                            egui::Stroke::new(1.0_f32, crate::theme::BORDER),
+                            egui::StrokeKind::Inside,
                         );
+                        let inner = rect.shrink(8.0);
+                        let mut child = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(inner)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        child.set_clip_rect(inner.expand(2.0));
+                        body(&mut child);
+                    };
 
-                        ui.separator();
-
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui_timeline(&mut self.overlay_editor, &mut self.timeline_mode, ui);
+                    panel(ui, left, &mut |ui: &mut egui::Ui| {
+                        ui.horizontal(|ui| {
+                            let mut tab = self.overlay_editor.active_left_tab;
+                            if crate::controls::segmented(
+                                ui,
+                                &mut tab,
+                                &[(LeftTab::Layers, "Layers"), (LeftTab::Assets, "Assets")],
+                            ) {
+                                self.overlay_editor.active_left_tab = tab;
+                            }
                         });
+                        ui.add_space(6.0);
+                        match self.overlay_editor.active_left_tab {
+                            LeftTab::Layers => ui_layers_panel(&mut self.overlay_editor, ui),
+                            LeftTab::Assets => ui_assets_panel(&mut self.overlay_editor, ui),
+                        }
+                    });
+                    panel(ui, center, &mut |ui: &mut egui::Ui| {
+                        ui_canvas(&mut self.overlay_editor, ui);
+                    });
+                    panel(ui, right, &mut |ui: &mut egui::Ui| {
+                        ui_properties_panel(&mut self.overlay_editor, ui);
+                    });
+                    panel(ui, bottom, &mut |ui: &mut egui::Ui| {
+                        ui_timeline(&mut self.overlay_editor, &mut self.timeline_mode, ui);
                     });
                 }
                 AppMode::DataControl => self.draw_control_room(ui),
@@ -3338,12 +3326,18 @@ impl ZenocastApp {
             }
         }
 
-        // Render Source Modal Dialog if open
-        if let Some(action) = self.source_dialog.ui_with_hotkeys(
-            ctx,
-            &mut self.project.settings.hotkeys.registry,
-            &mut self.rebinding_target,
-        ) {
+        // Render Source Modal Dialog if open (hidden while its filter chain is being edited;
+        // it reappears unchanged when the filter dialog closes).
+        let source_action = if self.filter_dialog.is_open() {
+            None
+        } else {
+            self.source_dialog.ui_with_hotkeys(
+                ctx,
+                &mut self.project.settings.hotkeys.registry,
+                &mut self.rebinding_target,
+            )
+        };
+        if let Some(action) = source_action {
             self.create_and_add_source(action);
         }
 
@@ -3363,6 +3357,7 @@ impl ZenocastApp {
         }
 
         self.draw_settings_window(ctx);
+        self.draw_performance_overlay(ctx);
         self.draw_chrome_dialogs(ctx);
         self.toasts.show(ctx);
 
