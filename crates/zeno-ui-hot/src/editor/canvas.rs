@@ -12,6 +12,9 @@ use crate::theme::{
 };
 use crate::transform_gizmo::{TransformGizmoEvent, TransformGizmoItem};
 
+/// In-place text editing key for the Overlay Editor canvas.
+const INLINE_TEXT_KEY: &str = "zc_inline_text_overlay";
+
 /// Renders the central motion graphics canvas with interactive transform gizmos.
 pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
     ui.vertical(|ui| {
@@ -410,6 +413,32 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                     editor.selected_layer_id = None;
                 }
                 TransformGizmoEvent::DragStarted => {}
+                TransformGizmoEvent::DoubleClicked { id, rect } => {
+                    let text_layer = uuid::Uuid::parse_str(&id).ok().and_then(|uid| {
+                        editor
+                            .composition
+                            .layers
+                            .iter()
+                            .find(|l| l.id.0 == uid)
+                            .and_then(|l| match &l.content {
+                                zeno_engine::LayerContent::Text(t) => Some((
+                                    t.text.fallback_value().clone(),
+                                    *t.font_size.fallback_value(),
+                                )),
+                                _ => None,
+                            })
+                    });
+                    if let Some((text, size)) = text_layer {
+                        crate::controls::begin_inline_edit(
+                            ui.ctx(),
+                            INLINE_TEXT_KEY,
+                            &id,
+                            &text,
+                            rect,
+                            size * editor.zoom,
+                        );
+                    }
+                }
                 TransformGizmoEvent::Transformed {
                     id,
                     center_x,
@@ -445,6 +474,27 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                             );
                         }
                     }
+                }
+            }
+        }
+
+        // In-place text editing (double-click a text layer). Undoable.
+        if let crate::controls::InlineEdit::Commit(id, text) =
+            crate::controls::inline_text_editor(ui.ctx(), INLINE_TEXT_KEY)
+        {
+            if let Ok(uid) = uuid::Uuid::parse_str(&id) {
+                editor.selected_layer_id = Some(zeno_core::LayerId(uid));
+                let unchanged = editor
+                    .composition
+                    .layers
+                    .iter()
+                    .find(|l| l.id.0 == uid)
+                    .is_some_and(|l| match &l.content {
+                        zeno_engine::LayerContent::Text(t) => *t.text.fallback_value() == text,
+                        _ => true,
+                    });
+                if !unchanged {
+                    editor.modify_selected_text(&text);
                 }
             }
         }

@@ -21,7 +21,25 @@ enum LayerOrderAction {
 }
 
 /// Renders the layer hierarchy panel.
+const RENAME_KEY: &str = "zc_inline_layer_rename";
+
 pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
+    // Double-click a layer name to rename it in place.
+    if let crate::controls::InlineEdit::Commit(id, name) =
+        crate::controls::inline_text_editor(ui.ctx(), RENAME_KEY)
+    {
+        let name = name.replace(['\n', '\r'], " ").trim().to_string();
+        if !name.is_empty() {
+            if let Some(layer) = editor
+                .composition
+                .layers
+                .iter_mut()
+                .find(|l| l.id.to_string() == id)
+            {
+                layer.name = name;
+            }
+        }
+    }
     ui.vertical(|ui| {
         let layer_count = editor.composition.layers.len();
         let sel_idx = editor
@@ -290,6 +308,17 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
 
                 if row_sense.clicked() {
                     editor.selected_layer_id = Some(layer_id);
+                }
+                if row_sense.double_clicked() {
+                    editor.selected_layer_id = Some(layer_id);
+                    crate::controls::begin_inline_edit(
+                        ui.ctx(),
+                        RENAME_KEY,
+                        &layer_id.to_string(),
+                        &layer_name,
+                        label_interact_rect.translate(egui::vec2(-6.0, -4.0)),
+                        13.0,
+                    );
                 }
 
                 // Context menu

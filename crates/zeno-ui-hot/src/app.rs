@@ -988,21 +988,7 @@ impl ZenocastApp {
                 // Rebuild the backend so every property change (file, text, colour, device…)
                 // takes effect immediately and consistently.
                 if let Some(def) = updated_def {
-                    let mut backend = crate::live_graph::build_source_backend(&def);
-                    if let (Some(dev), Some(q)) = (&self.wgpu_device, &self.wgpu_queue) {
-                        if let Err(e) = backend.start(dev, q) {
-                            self.toasts.warn(
-                                format!("'{}' is not available", def.name),
-                                Some(e.to_string()),
-                            );
-                        }
-                    }
-                    let mut registry = self.source_registry.write();
-                    let refs = registry.ref_count(src_id).max(1);
-                    if let Some(mut old) = registry.force_unregister(src_id) {
-                        old.stop();
-                    }
-                    registry.register_with_refs(backend, refs);
+                    self.rebuild_source_backend(&def);
                 }
 
                 // Update Compositor SceneItems across working preview and program scenes
@@ -1014,6 +1000,61 @@ impl ZenocastApp {
                 self.open_source_filters(&id);
             }
         }
+    }
+
+    /// Restarts a source's backend from its definition, keeping its reference count.
+    fn rebuild_source_backend(&mut self, def: &SourceDefinition) {
+        let src_id = string_to_source_id(def.underlying_source_id());
+        let mut backend = crate::live_graph::build_source_backend(def);
+        if let (Some(dev), Some(q)) = (&self.wgpu_device, &self.wgpu_queue) {
+            if let Err(e) = backend.start(dev, q) {
+                self.toasts.warn(
+                    format!("'{}' is not available", def.name),
+                    Some(e.to_string()),
+                );
+            }
+        }
+        let mut registry = self.source_registry.write();
+        let refs = registry.ref_count(src_id).max(1);
+        if let Some(mut old) = registry.force_unregister(src_id) {
+            old.stop();
+        }
+        registry.register_with_refs(backend, refs);
+    }
+
+    /// Applies text typed in place on a monitor (double-click a Text source). Undoable.
+    pub fn apply_inline_text(&mut self, id: &str, text: String) {
+        let Some(d) = self
+            .project
+            .editable_sources(self.studio_mode)
+            .into_iter()
+            .find(|s| s.id == id)
+        else {
+            return;
+        };
+        if d.settings.text == text {
+            return;
+        }
+        self.studio_snapshot_for_undo();
+        self.text_binding_cache.remove(d.underlying_source_id());
+        self.create_and_add_source(SourceDialogAction::Update {
+            id: d.id.clone(),
+            name: d.name.clone(),
+            target: d.target.clone(),
+            width: d.width.round().max(1.0) as u32,
+            height: d.height.round().max(1.0) as u32,
+            color_rgba: d.settings.color,
+            capture_cursor: d.settings.capture_cursor,
+            file_path: d.settings.file_path.clone(),
+            text_content: text,
+            font_size: d.settings.font_size,
+            font_family: d.settings.font_family.clone(),
+            text_align: d.settings.text_align.clone(),
+            url: d.settings.url.clone(),
+            looping: d.settings.looping,
+            volume: d.volume,
+            muted: d.muted,
+        });
     }
 
     /// Removes a source from project, compositor, and stops it in the registry.
@@ -2037,6 +2078,33 @@ impl ZenocastApp {
         state.settings = self.project.settings.clone();
         state.live_data = self.project.live_data.clone();
         let current = std::mem::replace(&mut self.project, state);
+        // Sources that survive the swap keep running, so rebuild any whose content
+        // (text, colour, file, device…) differs between the two states.
+        let content = |p: &Project| -> HashMap<String, SourceDefinition> {
+            p.scenes
+                .iter()
+                .flat_map(|s| &s.sources)
+                .chain(p.preview_working_sources.iter().flat_map(|(_, v)| v))
+                .map(|d| (d.underlying_source_id().to_string(), d.clone()))
+                .collect()
+        };
+        let before = content(&current);
+        let changed: Vec<SourceDefinition> = content(&self.project)
+            .into_values()
+            .filter(|d| {
+                before.get(d.underlying_source_id()).is_some_and(|o| {
+                    o.kind == d.kind
+                        && (o.target != d.target
+                            || o.settings != d.settings
+                            || (d.kind == crate::project::SourceKind::Text
+                                && (o.width != d.width || o.height != d.height)))
+                })
+            })
+            .collect();
+        for def in &changed {
+            self.text_binding_cache.remove(def.underlying_source_id());
+            self.rebuild_source_backend(def);
+        }
         if let Some(sel) = &self.selected_source_id {
             if !self
                 .project
@@ -2822,6 +2890,7 @@ impl ZenocastApp {
             // Any focused text field swallows plain-key shortcuts (Delete, Space, T, R…).
             let text_editing_active = self.rename_scene_id.is_some() || ctx.wants_keyboard_input();
             let modal_open = self.show_settings
+                || crate::controls::inline_edit_active(ctx)
                 || self.source_dialog.is_open()
                 || self.filter_dialog.is_open()
                 || self.chrome.confirm.is_some()
@@ -3217,6 +3286,12 @@ impl ZenocastApp {
         }
         if trigger_snapshot_undo {
             self.studio_snapshot_for_undo();
+        }
+        let inline_commit = ctx.data_mut(|d| {
+            d.remove_temp::<(String, String)>(egui::Id::new(crate::dock::INLINE_TEXT_COMMIT))
+        });
+        if let Some((id, text)) = inline_commit {
+            self.apply_inline_text(&id, text);
         }
         if let Some(ref rem_id) = trigger_remove_source {
             let is_locked = self

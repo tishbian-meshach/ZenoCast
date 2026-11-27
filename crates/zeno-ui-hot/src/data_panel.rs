@@ -523,19 +523,7 @@ impl ZenocastApp {
         panel().show(ui, |ui| {
             let w = ui.available_width();
             ui.set_width(w);
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                paint_lucide_icon(
-                    ui.painter(),
-                    IconKind::Search,
-                    r,
-                    Stroke::new(1.5_f32, TEXT_FAINT),
-                );
-                ui.add(
-                    text_field(&mut self.data_panel_state.filter, ui.available_width())
-                        .hint_text("Filter"),
-                );
-            });
+            crate::controls::search_field(ui, &mut self.data_panel_state.filter, "Filter", w);
             ui.add_space(8.0);
 
             let filter = self.data_panel_state.filter.trim().to_lowercase();

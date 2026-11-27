@@ -74,6 +74,12 @@ pub enum TransformGizmoEvent {
     SelectMultiple(Vec<String>),
     DeselectAll,
     DragStarted,
+    /// Double-click on an item (locked items included): `rect` is its unrotated box on
+    /// screen, for in-place editors such as text editing.
+    DoubleClicked {
+        id: String,
+        rect: Rect,
+    },
     Transformed {
         id: String,
         center_x: f32,
@@ -328,6 +334,26 @@ impl TransformGizmoState {
                         // Clicking empty canvas or empty space outside canvas deselects
                         events.push(TransformGizmoEvent::DeselectAll);
                     }
+                }
+            }
+        }
+
+        // 3b. Double-click: hand the item to the caller (e.g. in-place text editing).
+        if response.double_clicked() {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).or(pointer_pos) {
+                if let Some(hit) = find_topmost_hit(screen_to_logical(pos)) {
+                    let min = logical_to_screen(
+                        hit.center_x - hit.width * 0.5,
+                        hit.center_y - hit.height * 0.5,
+                    );
+                    let max = logical_to_screen(
+                        hit.center_x + hit.width * 0.5,
+                        hit.center_y + hit.height * 0.5,
+                    );
+                    events.push(TransformGizmoEvent::DoubleClicked {
+                        id: hit.id,
+                        rect: Rect::from_min_max(min, max),
+                    });
                 }
             }
         }

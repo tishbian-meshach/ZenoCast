@@ -393,25 +393,32 @@ impl ZenocastApp {
                             .fill(theme::INPUT_BG)
                             .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
                             .corner_radius(egui::CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .inner_margin(egui::Margin::symmetric(8, 0))
                             .show(ui, |ui| {
                                 ui.set_width(CONTROL_W - 16.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(dir.display().to_string()).color(TEXT),
+                                ui.set_height(28.0);
+                                ui.horizontal_centered(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(dir.display().to_string())
+                                                .color(TEXT),
+                                        )
+                                        .truncate(),
                                     )
-                                    .truncate(),
-                                )
-                                .on_hover_text(dir.display().to_string());
+                                    .on_hover_text(dir.display().to_string());
+                                });
                             });
-                        if ui
-                            .add_enabled(!picking, egui::Button::new("Change…"))
+                        if crate::button::Button::new("Change…")
+                            .secondary()
+                            .enabled(!picking)
+                            .show(ui)
                             .clicked()
                         {
                             browse = true;
                         }
                         if crate::icon::IconButton::new(IconKind::FolderOpen)
                             .ghost(true)
+                            .size(vec2(30.0, 30.0))
                             .tooltip("Show in file manager")
                             .show(ui)
                             .clicked()

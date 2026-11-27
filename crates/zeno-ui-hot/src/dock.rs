@@ -16,6 +16,11 @@ use crate::theme::{
 };
 use crate::transform_gizmo::{TransformGizmoEvent, TransformGizmoItem, TransformGizmoState};
 
+/// In-place text editing on the Studio monitors (double-click a Text source).
+const INLINE_TEXT_KEY: &str = "zc_inline_text_studio";
+/// Mailbox the app reads to apply a committed in-place text edit: `(source id, text)`.
+pub const INLINE_TEXT_COMMIT: &str = "zc_inline_text_commit";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MonitorKind {
     Preview,
@@ -444,6 +449,28 @@ impl<'a> StudioTabViewer<'a> {
                 }
                 TransformGizmoEvent::DeselectAll => *self.selected_source_id = None,
                 TransformGizmoEvent::DragStarted => *self.trigger_snapshot_undo = true,
+                TransformGizmoEvent::DoubleClicked { id, rect: item_rect } => {
+                    let def = self
+                        .project
+                        .editable_sources(self.studio_mode)
+                        .into_iter()
+                        .find(|s| s.id == id);
+                    match def {
+                        Some(d) if d.kind == crate::project::SourceKind::Text && !d.locked => {
+                            crate::controls::begin_inline_edit(
+                                ui.ctx(),
+                                INLINE_TEXT_KEY,
+                                &id,
+                                &d.settings.text,
+                                item_rect,
+                                d.settings.font_size * zoom,
+                            );
+                        }
+                        // Anything else: double-click opens its properties, like OBS.
+                        Some(_) => *self.trigger_open_edit_source = Some(id),
+                        None => {}
+                    }
+                }
                 TransformGizmoEvent::Transformed {
                     id,
                     center_x,
@@ -471,6 +498,12 @@ impl<'a> StudioTabViewer<'a> {
                     }
                 }
             }
+        }
+        if let crate::controls::InlineEdit::Commit(id, text) =
+            crate::controls::inline_text_editor(ui.ctx(), INLINE_TEXT_KEY)
+        {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::new(INLINE_TEXT_COMMIT), (id, text)));
         }
         canvas_response
     }

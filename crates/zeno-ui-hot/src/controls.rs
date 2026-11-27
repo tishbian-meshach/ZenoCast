@@ -269,12 +269,38 @@ pub fn transform_editor(
 
 /// A small search field with a leading magnifier icon.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-        paint_lucide_icon(ui.painter(), IconKind::Search, r, Stroke::new(1.5_f32, TEXT_FAINT));
-        ui.add(crate::theme::text_field(text, width - 24.0).hint_text(hint))
-    })
-    .inner
+    // One framed box with the magnifier inside, like a native search field.
+    let id = ui.next_auto_id();
+    let focused = ui.memory(|m| m.has_focus(id));
+    egui::Frame::new()
+        .fill(INPUT_BG)
+        .stroke(Stroke::new(1.0_f32, if focused { ACCENT } else { BORDER_STRONG }))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 0))
+        .show(ui, |ui| {
+            ui.set_width(width - 16.0);
+            ui.set_height(30.0);
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                paint_lucide_icon(
+                    ui.painter(),
+                    IconKind::Search,
+                    r,
+                    Stroke::new(1.5_f32, TEXT_FAINT),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(id)
+                        .hint_text(hint)
+                        .frame(false)
+                        .margin(egui::Margin::symmetric(0, 4))
+                        .desired_width(ui.available_width()),
+                )
+            })
+            .inner
+        })
+        .inner
 }
 
 /// One field of a [`vector_row`].
@@ -338,4 +364,134 @@ pub fn dialog_label(ui: &mut Ui, text: &str) {
         egui::FontId::proportional(13.0),
         TEXT_MUTED,
     );
+}
+
+/// State of an in-place text edit, kept in egui temp memory under the caller's key.
+#[derive(Clone)]
+struct InlineText {
+    target: String,
+    buffer: String,
+    rect: egui::Rect,
+    font_px: f32,
+    focused_once: bool,
+}
+
+/// Outcome of [`inline_text_editor`] for one frame.
+pub enum InlineEdit {
+    /// Nothing is being edited under this key.
+    Idle,
+    /// The editor is open.
+    Editing,
+    /// The operator confirmed: `(target id, new text)`.
+    Commit(String, String),
+    /// The operator cancelled.
+    Cancel,
+}
+
+/// Starts editing `text` of `target` in place over `rect` (screen space).
+pub fn begin_inline_edit(
+    ctx: &egui::Context,
+    key: &str,
+    target: &str,
+    text: &str,
+    rect: egui::Rect,
+    font_px: f32,
+) {
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(key),
+            InlineText {
+                target: target.to_string(),
+                buffer: text.to_string(),
+                rect,
+                font_px,
+                focused_once: false,
+            },
+        )
+    });
+}
+
+/// True while any in-place editor was open last frame (studio shortcuts pause meanwhile).
+pub fn inline_edit_active(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::new("zc_inline_active")))
+        .is_some_and(|frame| frame + 1 >= ctx.cumulative_pass_nr())
+}
+
+/// Target currently being edited under `key`, if any.
+pub fn inline_edit_target(ctx: &egui::Context, key: &str) -> Option<String> {
+    ctx.data(|d| d.get_temp::<InlineText>(egui::Id::new(key)))
+        .map(|s| s.target)
+}
+
+/// Draws the in-place editor for `key`. Enter commits, Shift+Enter adds a line, Esc cancels,
+/// clicking elsewhere commits.
+pub fn inline_text_editor(ctx: &egui::Context, key: &str) -> InlineEdit {
+    let id = egui::Id::new(key);
+    let Some(mut st) = ctx.data(|d| d.get_temp::<InlineText>(id)) else {
+        return InlineEdit::Idle;
+    };
+    let edit_id = id.with("edit");
+    let has_focus = ctx.memory(|m| m.has_focus(edit_id));
+    let mut result = InlineEdit::Editing;
+    if has_focus {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            result = InlineEdit::Cancel;
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            result = InlineEdit::Commit(st.target.clone(), st.buffer.clone());
+        }
+    }
+    if matches!(result, InlineEdit::Editing) {
+        let font = st.font_px.clamp(13.0, 40.0);
+        let width = st.rect.width().max(180.0);
+        egui::Area::new(id.with("area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(st.rect.min)
+            .constrain(false)
+            .default_width(width)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(INPUT_BG)
+                    .stroke(Stroke::new(1.5_f32, ACCENT))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_min_width(width - 12.0);
+                        let resp = ui.add(
+                            egui::TextEdit::multiline(&mut st.buffer)
+                                .id(edit_id)
+                                .frame(false)
+                                .font(egui::FontId::proportional(font))
+                                .text_color(TEXT)
+                                .desired_rows(1)
+                                .desired_width(width - 12.0),
+                        );
+                        if !st.focused_once {
+                            resp.request_focus();
+                            if let Some(mut state) = egui::TextEdit::load_state(ctx, edit_id) {
+                                let all = egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(st.buffer.chars().count()),
+                                );
+                                state.cursor.set_char_range(Some(all));
+                                state.store(ctx, edit_id);
+                            }
+                            st.focused_once = true;
+                        } else if resp.lost_focus() {
+                            result = InlineEdit::Commit(st.target.clone(), st.buffer.clone());
+                        }
+                        ui.label(
+                            RichText::new("Enter to apply · Shift+Enter new line · Esc to cancel")
+                                .size(10.5)
+                                .color(TEXT_FAINT),
+                        );
+                    });
+            });
+    }
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("zc_inline_active"), pass));
+    match result {
+        InlineEdit::Editing => ctx.data_mut(|d| d.insert_temp(id, st)),
+        _ => ctx.data_mut(|d| d.remove::<InlineText>(id)),
+    }
+    result
 }

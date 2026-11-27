@@ -4,10 +4,10 @@ use egui::{vec2, Align, Align2, CornerRadius, Layout, RichText, Sense, Stroke, U
 
 use crate::app::ZenocastApp;
 use crate::hotkey_registry::{ActionCategory, RebindTarget, MASTER_ACTION_DEFINITIONS};
-use crate::icon::{paint_lucide_icon, IconButton, IconKind};
+use crate::icon::{IconButton, IconKind};
 use crate::project::SourceKind;
 use crate::theme::{
-    self, strong, text_field, ACCENT, AMBER_WARN, BORDER, TEXT, TEXT_FAINT, TEXT_MUTED,
+    self, strong, ACCENT, AMBER_WARN, BORDER, TEXT, TEXT_FAINT, TEXT_MUTED,
 };
 
 const CHIP_W: f32 = 150.0;
@@ -149,16 +149,11 @@ impl ZenocastApp {
         );
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            paint_lucide_icon(
-                ui.painter(),
-                IconKind::Search,
-                r,
-                Stroke::new(1.5_f32, TEXT_FAINT),
-            );
-            ui.add(
-                text_field(&mut self.hotkey_search_filter, 300.0)
-                    .hint_text("Search actions or keys"),
+            crate::controls::search_field(
+                ui,
+                &mut self.hotkey_search_filter,
+                "Search actions or keys",
+                320.0,
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if crate::button::Button::new("Reset all")

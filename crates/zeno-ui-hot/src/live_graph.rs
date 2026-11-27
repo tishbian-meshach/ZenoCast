@@ -246,13 +246,16 @@ impl ZenocastApp {
                 }
             }
         }
+        let wanted_ids: HashSet<_> = wanted.iter().map(|id| string_to_source_id(id)).collect();
         {
             let mut registry = self.source_registry.write();
             let stale: Vec<_> = registry
                 .list()
                 .into_iter()
                 .map(|(id, ..)| id)
-                .filter(|id| !wanted.contains(&id.to_string()))
+                // Registry ids are derived from the project's string ids, so compare in
+                // that form (comparing `id.to_string()` treated every source as stale).
+                .filter(|id| !wanted_ids.contains(id))
                 .collect();
             for id in stale {
                 if let Some(mut src) = registry.force_unregister(id) {
