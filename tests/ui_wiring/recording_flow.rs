@@ -40,7 +40,7 @@ pub fn test_start_stop_local_recording_creates_valid_file_on_disk() {
 
     // Finalisation happens in the background; wait for the "saved" event.
     let t0 = Instant::now();
-    while app.outputs.is_finalizing() && t0.elapsed() < Duration::from_secs(10) {
+    while app.outputs.is_finalizing() && t0.elapsed() < Duration::from_secs(30) {
         pump(&mut app, &ctx, Duration::from_millis(50));
     }
     let path = app

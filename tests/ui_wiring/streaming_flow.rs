@@ -10,7 +10,7 @@ pub fn test_streaming_requires_a_stream_key() {
     app.toggle_streaming();
     assert!(!app.is_streaming, "Streaming without a key must not start");
     let toast = app.toasts.latest().expect("operator must be told why");
-    assert!(toast.body.as_deref().unwrap_or("").contains("stream key"));
+    assert!(toast.body.as_deref().unwrap_or("").contains("Stream key"));
 }
 
 #[test]

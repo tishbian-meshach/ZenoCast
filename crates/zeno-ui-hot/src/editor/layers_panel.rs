@@ -49,7 +49,7 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                 editor.add_camera_layer(&name);
             }
 
-            if icon_button(ui, IconKind::Sparkles, "Add Particle Emitter").clicked() {
+            if icon_button(ui, IconKind::Orbit, "Add Particle Emitter").clicked() {
                 let name = format!("Particles {}", layer_count + 1);
                 editor.add_particle_layer(&name, zeno_engine::ParticleEmitter::sparks());
             }

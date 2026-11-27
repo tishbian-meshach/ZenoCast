@@ -118,24 +118,29 @@ pub fn recording_dir(settings: &StudioSettings) -> PathBuf {
     }
 }
 
-/// The full stream ingest URL (server + key).
+/// The full stream ingest URL (server + key), with errors that point to where to fix it.
 pub fn stream_ingest_url(settings: &StudioSettings) -> Result<String, String> {
-    let server = settings.output.stream_url.trim().trim_end_matches('/');
-    let key = settings.output.stream_key.trim();
+    stream_ingest_url_for(&settings.output).map_err(|e| format!("{e}: open Settings → Stream"))
+}
+
+/// Validates server + key and returns the ingest URL; errors are short status messages.
+pub fn stream_ingest_url_for(output: &crate::settings::OutputSettings) -> Result<String, String> {
+    let server = output.stream_url.trim().trim_end_matches('/');
+    let key = output.stream_key.trim();
     if server.is_empty() {
-        return Err("Set a stream server in Settings → Stream".into());
+        return Err("Stream server missing".into());
     }
     if !(server.starts_with("rtmp://")
         || server.starts_with("rtmps://")
         || server.starts_with("srt://"))
     {
-        return Err("Stream server must start with rtmp://, rtmps:// or srt://".into());
+        return Err("Server must start with rtmp://, rtmps:// or srt://".into());
     }
     if server.starts_with("srt://") {
         return Ok(server.to_string());
     }
     if key.is_empty() {
-        return Err("Add your stream key in Settings → Stream".into());
+        return Err("Stream key missing".into());
     }
     Ok(format!("{server}/{key}"))
 }

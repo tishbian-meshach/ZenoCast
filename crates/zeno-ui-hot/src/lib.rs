@@ -12,6 +12,7 @@ pub mod dock;
 pub mod editor;
 pub mod filter_dialog;
 pub mod hotkey_registry;
+pub mod hotkeys_tab;
 pub mod icon;
 pub mod import_dialog;
 pub mod live_graph;

@@ -21,6 +21,12 @@ pub const SURFACE_2: Color32 = Color32::from_rgb(0x1C, 0x1E, 0x22);
 /// Hover / pressed controls.
 pub const SURFACE_3: Color32 = Color32::from_rgb(0x26, 0x28, 0x2E);
 
+/// Card background: between panel and control tones so controls and rails stay visible.
+pub const CARD_BG: Color32 = Color32::from_rgb(0x18, 0x19, 0x1D);
+
+/// Text field / inset background (slightly darker than panels, clearly bordered).
+pub const INPUT_BG: Color32 = Color32::from_rgb(0x10, 0x11, 0x14);
+
 /// Hairline borders.
 pub const BORDER: Color32 = Color32::from_rgb(0x25, 0x27, 0x2D);
 /// Stronger borders (focused inputs, popups).
@@ -203,7 +209,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     v.panel_fill = SURFACE_1;
     v.window_fill = SURFACE_1;
     v.faint_bg_color = SURFACE_2;
-    v.extreme_bg_color = SURFACE_0;
+    v.extreme_bg_color = INPUT_BG;
     v.code_bg_color = SURFACE_2;
     v.hyperlink_color = ACCENT;
     v.warn_fg_color = AMBER_WARN;
@@ -241,7 +247,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     w.inactive.bg_fill = SURFACE_2;
     w.inactive.weak_bg_fill = SURFACE_2;
-    w.inactive.bg_stroke = Stroke::new(BORDER_WIDTH, BORDER);
+    w.inactive.bg_stroke = Stroke::new(BORDER_WIDTH, BORDER_STRONG);
     w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     w.inactive.corner_radius = radius;
     w.inactive.expansion = 0.0;
@@ -316,7 +322,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 /// A rounded "card" frame used for grouped content inside panels.
 pub fn card() -> egui::Frame {
     egui::Frame::new()
-        .fill(SURFACE_2)
+        .fill(CARD_BG)
         .stroke(Stroke::new(BORDER_WIDTH, BORDER))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(10))
@@ -344,4 +350,11 @@ pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) -> egui::R
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, fg);
     resp
+}
+
+/// A single-line text field with comfortable padding and the given width.
+pub fn text_field<'a>(text: &'a mut String, width: f32) -> egui::TextEdit<'a> {
+    egui::TextEdit::singleline(text)
+        .desired_width(width)
+        .margin(Margin::symmetric(8, 6))
 }

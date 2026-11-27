@@ -41,21 +41,67 @@ pub struct SettingsUiState {
     folder_pick: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
 }
 
+/// Width of the label column in settings forms.
+const LABEL_W: f32 = 170.0;
+/// Width of every control (combo boxes, text fields, sliders) in settings forms.
+const CONTROL_W: f32 = 300.0;
+
+/// One form row: a fixed-width label column (with an optional hint underneath) and the
+/// control, vertically centred.
 fn form_row(ui: &mut Ui, label: &str, hint: Option<&str>, add: impl FnOnce(&mut Ui)) {
+    let row_h = if hint.is_some() { 44.0 } else { 34.0 };
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            vec2(170.0, 26.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                let r = ui.label(RichText::new(label).color(TEXT_MUTED));
-                if let Some(h) = hint {
-                    r.on_hover_text(h);
-                }
-            },
-        );
+        ui.set_min_height(row_h);
+        let (rect, _) = ui.allocate_exact_size(vec2(LABEL_W, row_h), Sense::hover());
+        let p = ui.painter();
+        match hint {
+            Some(h) => {
+                p.text(
+                    egui::pos2(rect.min.x, rect.center().y - 8.0),
+                    Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(13.0),
+                    TEXT,
+                );
+                let g = p.layout(
+                    h.to_string(),
+                    egui::FontId::proportional(11.0),
+                    TEXT_FAINT,
+                    LABEL_W - 12.0,
+                );
+                let first = g.rows.first().map(|r| r.text()).unwrap_or_default();
+                let more = g.rows.len() > 1;
+                let shown = if more {
+                    format!("{}…", first.trim_end())
+                } else {
+                    first
+                };
+                p.text(
+                    egui::pos2(rect.min.x, rect.center().y + 9.0),
+                    Align2::LEFT_CENTER,
+                    shown,
+                    egui::FontId::proportional(11.0),
+                    TEXT_FAINT,
+                );
+            }
+            None => {
+                p.text(
+                    rect.left_center(),
+                    Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(13.0),
+                    TEXT,
+                );
+            }
+        }
+        if let Some(h) = hint {
+            ui.interact(rect, ui.id().with(label), Sense::hover())
+                .on_hover_text(h);
+        }
+        ui.spacing_mut().slider_width = CONTROL_W - 92.0;
         add(ui);
     });
-    ui.add_space(4.0);
+    ui.add_space(2.0);
 }
 
 fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
@@ -226,7 +272,7 @@ impl ZenocastApp {
                     .map(|r| r.2.to_string())
                     .unwrap_or_else(|| format!("Custom  ·  {} × {}", pending.0, pending.1));
                 egui::ComboBox::from_id_salt("zc_res")
-                    .width(240.0)
+                    .width(CONTROL_W)
                     .selected_text(current)
                     .show_ui(ui, |ui| {
                         for (w, h, label) in RESOLUTIONS {
@@ -242,7 +288,7 @@ impl ZenocastApp {
             });
             form_row(ui, "Frame rate", None, |ui| {
                 egui::ComboBox::from_id_salt("zc_fps")
-                    .width(240.0)
+                    .width(CONTROL_W)
                     .selected_text(format!("{} fps", pending.2))
                     .show_ui(ui, |ui| {
                         for f in FRAME_RATES {
@@ -298,7 +344,7 @@ impl ZenocastApp {
         section(ui, "Output audio", |ui| {
             form_row(ui, "Sample rate", None, |ui| {
                 egui::ComboBox::from_id_salt("zc_sr")
-                    .width(200.0)
+                    .width(CONTROL_W)
                     .selected_text(format!("{} kHz", a.sample_rate as f32 / 1000.0))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut a.sample_rate, 44_100, "44.1 kHz");
@@ -307,7 +353,7 @@ impl ZenocastApp {
             });
             form_row(ui, "Channels", None, |ui| {
                 egui::ComboBox::from_id_salt("zc_ch")
-                    .width(200.0)
+                    .width(CONTROL_W)
                     .selected_text(if a.channels == 1 { "Mono" } else { "Stereo" })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut a.channels, 1, "Mono");
@@ -316,7 +362,7 @@ impl ZenocastApp {
             });
             form_row(ui, "AAC bitrate", None, |ui| {
                 egui::ComboBox::from_id_salt("zc_ab")
-                    .width(200.0)
+                    .width(CONTROL_W)
                     .selected_text(format!("{} kb/s", a.bitrate_kbps))
                     .show_ui(ui, |ui| {
                         for b in [96, 128, 160, 192, 256, 320] {
@@ -336,30 +382,49 @@ impl ZenocastApp {
         {
             let o = &mut self.project.settings.output;
             section(ui, "Recording", |ui| {
-                form_row(ui, "Folder", None, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(dir.display().to_string()).color(TEXT))
-                            .truncate(),
-                    );
-                });
-                form_row(ui, "", None, |ui| {
-                    if ui
-                        .add_enabled(!picking, egui::Button::new("Choose Folder…"))
-                        .clicked()
-                    {
-                        browse = true;
-                    }
-                    if ui.button("Show in File Manager").clicked() {
-                        reveal = true;
-                    }
-                });
+                form_row(
+                    ui,
+                    "Folder",
+                    Some("Where recordings and screenshots are saved"),
+                    |ui| {
+                        egui::Frame::new()
+                            .fill(theme::INPUT_BG)
+                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(CONTROL_W - 16.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(dir.display().to_string()).color(TEXT),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(dir.display().to_string());
+                            });
+                        if ui
+                            .add_enabled(!picking, egui::Button::new("Change…"))
+                            .clicked()
+                        {
+                            browse = true;
+                        }
+                        if crate::icon::IconButton::new(IconKind::FolderOpen)
+                            .ghost(true)
+                            .tooltip("Show in file manager")
+                            .show(ui)
+                            .clicked()
+                        {
+                            reveal = true;
+                        }
+                    },
+                );
                 form_row(
                     ui,
                     "Format",
                     Some("MKV survives crashes; MP4 is written fragmented so it does too"),
                     |ui| {
                         egui::ComboBox::from_id_salt("zc_fmt")
-                            .width(200.0)
+                            .width(CONTROL_W)
                             .selected_text(o.record_format.clone())
                             .show_ui(ui, |ui| {
                                 for f in ["MKV", "MP4", "MOV", "FLV", "TS"] {
@@ -382,7 +447,7 @@ impl ZenocastApp {
                             ENCODER_AUTO.to_string()
                         };
                         egui::ComboBox::from_id_salt("zc_enc")
-                            .width(260.0)
+                            .width(CONTROL_W)
                             .selected_text(current)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
@@ -401,7 +466,7 @@ impl ZenocastApp {
                     });
                     form_row(ui, "Rate control", None, |ui| {
                         egui::ComboBox::from_id_salt("zc_rc")
-                            .width(200.0)
+                            .width(CONTROL_W)
                             .selected_text(o.rate_control.clone())
                             .show_ui(ui, |ui| {
                                 for r in ["CBR", "VBR", "CQP"] {
@@ -488,7 +553,7 @@ impl ZenocastApp {
         section(ui, "Destination", |ui| {
             form_row(ui, "Service", None, |ui| {
                 egui::ComboBox::from_id_salt("zc_svc")
-                    .width(260.0)
+                    .width(CONTROL_W)
                     .selected_text(o.stream_service.clone())
                     .show_ui(ui, |ui| {
                         for (name, url) in STREAM_SERVICES {
@@ -510,8 +575,8 @@ impl ZenocastApp {
                 Some("rtmp://, rtmps:// or srt:// ingest URL"),
                 |ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut o.stream_url)
-                            .desired_width(380.0)
+                        theme::text_field(&mut o.stream_url, CONTROL_W)
+                            .desired_width(CONTROL_W)
                             .hint_text("rtmp://…"),
                     );
                 },
@@ -523,9 +588,9 @@ impl ZenocastApp {
                 |ui| {
                     key_changed |= ui
                         .add(
-                            egui::TextEdit::singleline(&mut o.stream_key)
+                            theme::text_field(&mut o.stream_key, CONTROL_W - 64.0)
                                 .password(!*show_key)
-                                .desired_width(300.0)
+                                .desired_width(CONTROL_W - 64.0)
                                 .hint_text("Paste from your service dashboard"),
                         )
                         .changed();
@@ -535,14 +600,6 @@ impl ZenocastApp {
                 },
             );
         });
-        match crate::outputs::stream_ingest_url(&self.project.settings) {
-            Ok(_) => {
-                ui.label(RichText::new("✓ Ready to go live").color(GREEN_OK));
-            }
-            Err(e) => {
-                ui.label(RichText::new(e).color(TEXT_MUTED));
-            }
-        }
         if key_changed {
             self.prefs.stream_key = self.project.settings.output.stream_key.clone();
             self.prefs.save();
@@ -563,7 +620,10 @@ impl ZenocastApp {
             );
             ui.add_space(8.0);
             form_row(ui, "Enabled", None, |ui| {
-                restart |= ui.checkbox(&mut prefs.remote_api_enabled, "").changed();
+                if crate::dock::toggle_switch(ui, prefs.remote_api_enabled).clicked() {
+                    prefs.remote_api_enabled = !prefs.remote_api_enabled;
+                    restart = true;
+                }
             });
             form_row(ui, "Port", Some("Bound to 127.0.0.1 only"), |ui| {
                 restart |= ui
@@ -577,8 +637,8 @@ impl ZenocastApp {
                 |ui| {
                     restart |= ui
                         .add(
-                            egui::TextEdit::singleline(&mut prefs.remote_api_token)
-                                .desired_width(260.0)
+                            theme::text_field(&mut prefs.remote_api_token, CONTROL_W)
+                                .desired_width(CONTROL_W)
                                 .hint_text("No token (local access only)"),
                         )
                         .lost_focus();
@@ -610,15 +670,31 @@ impl ZenocastApp {
                 ];
                 for ex in examples {
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(&ex).monospace().color(TEXT)).truncate(),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Copy").clicked() {
-                                ui.ctx().copy_text(ex.clone());
-                            }
-                        });
+                        let code_w = ui.available_width() - 34.0;
+                        egui::Frame::new()
+                            .fill(theme::INPUT_BG)
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(code_w - 16.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&ex).monospace().size(11.5).color(TEXT),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&ex);
+                            });
+                        if crate::icon::IconButton::new(IconKind::Copy)
+                            .ghost(true)
+                            .tooltip("Copy")
+                            .show(ui)
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(ex.clone());
+                        }
                     });
+                    ui.add_space(4.0);
                 }
             });
         }
