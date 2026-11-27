@@ -463,7 +463,18 @@ impl<'a> StudioTabViewer<'a> {
                                 &id,
                                 &d.settings.text,
                                 item_rect,
-                                d.settings.font_size * zoom,
+                                crate::controls::InlineStyle {
+                                    family: d.settings.font_family.clone(),
+                                    weight: 700,
+                                    size_px: d.settings.font_size * zoom,
+                                    color: crate::theme::rgba_to_egui(d.settings.color),
+                                    align: match d.settings.text_align.as_str() {
+                                        "left" => egui::Align::Min,
+                                        "right" => egui::Align::Max,
+                                        _ => egui::Align::Center,
+                                    },
+                                    fit_box: true,
+                                },
                             );
                         }
                         // Anything else: double-click opens its properties, like OBS.

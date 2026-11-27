@@ -99,6 +99,34 @@ pub fn color_to_egui(c: zeno_core::Color) -> Color32 {
     )
 }
 
+/// egui font matching a graphics typeface (as `zeno_engine::render::fonts::font_for`
+/// resolves it) at `em_px` pixels per em.
+pub fn graphics_font(family: &str, weight: u16, em_px: f32) -> FontId {
+    let face = match family {
+        "Inter Medium" => "Inter Medium",
+        "Inter SemiBold" => FONT_STRONG,
+        "Inter Display Bold" | "Inter Bold" => "Inter Display Bold",
+        "Inter Display Black" | "Inter Black" => "Inter Display Black",
+        "Inter Regular" => "Inter Regular",
+        _ => match weight {
+            0..=449 => "Inter Regular",
+            450..=549 => "Inter Medium",
+            550..=649 => FONT_STRONG,
+            650..=799 => "Inter Display Bold",
+            _ => "Inter Display Black",
+        },
+    };
+    // egui sizes fonts by ascent-to-descent height; Inter's is ~1.21 em, so scale up to
+    // get the same em size the renderer uses.
+    FontId::new((em_px * 1.21).max(1.0), FontFamily::Name(face.into()))
+}
+
+/// Straight-alpha RGBA (0..1) to `Color32`.
+pub fn rgba_to_egui(c: [f32; 4]) -> Color32 {
+    let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(u(c[0]), u(c[1]), u(c[2]), u(c[3]))
+}
+
 /// Converts an `egui::Color32` into a `zeno_core::Color`.
 pub fn egui_to_color(c: Color32) -> zeno_core::Color {
     zeno_core::Color::rgba(
@@ -139,7 +167,7 @@ pub fn paint_checkerboard(painter: &egui::Painter, rect: egui::Rect, cell_size: 
 /// Installs the bundled Inter typefaces as the UI fonts.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let faces: [(&str, &'static [u8]); 3] = [
+    let faces: [(&str, &'static [u8]); 5] = [
         (
             "Inter",
             include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
@@ -151,6 +179,14 @@ pub fn install_fonts(ctx: &egui::Context) {
         (
             FONT_STRONG,
             include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
+        ),
+        (
+            "Inter Display Bold",
+            include_bytes!("../../../assets/fonts/InterDisplay-Bold.ttf"),
+        ),
+        (
+            "Inter Display Black",
+            include_bytes!("../../../assets/fonts/InterDisplay-Black.ttf"),
         ),
     ];
     for (name, bytes) in faces {
@@ -172,7 +208,13 @@ pub fn install_fonts(ctx: &egui::Context) {
     regular.extend(fallbacks);
     fonts
         .families
-        .insert(FontFamily::Name("Inter Regular".into()), regular);
+        .insert(FontFamily::Name("Inter Regular".into()), regular.clone());
+    // Graphics typefaces, so in-place editors can show text exactly as it renders.
+    for face in ["Inter Medium", "Inter Display Bold", "Inter Display Black"] {
+        let mut fam = vec![face.to_owned()];
+        fam.extend(regular.iter().cloned());
+        fonts.families.insert(FontFamily::Name(face.into()), fam);
+    }
     ctx.set_fonts(fonts);
 }
 

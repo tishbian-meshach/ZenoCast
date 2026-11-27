@@ -366,13 +366,40 @@ pub fn dialog_label(ui: &mut Ui, text: &str) {
     );
 }
 
+/// How the text being edited is drawn, so the editor looks like the graphic itself.
+#[derive(Clone, Debug)]
+pub struct InlineStyle {
+    pub family: String,
+    pub weight: u16,
+    /// Font size on screen, in em pixels (already multiplied by the view zoom).
+    pub size_px: f32,
+    pub color: egui::Color32,
+    pub align: egui::Align,
+    /// Shrink to fit and centre vertically in the box, like Studio text sources.
+    pub fit_box: bool,
+}
+
+impl InlineStyle {
+    /// Plain UI text (names, labels).
+    pub fn ui() -> Self {
+        Self {
+            family: "Inter Medium".into(),
+            weight: 500,
+            size_px: 13.0,
+            color: TEXT,
+            align: egui::Align::Min,
+            fit_box: false,
+        }
+    }
+}
+
 /// State of an in-place text edit, kept in egui temp memory under the caller's key.
 #[derive(Clone)]
 struct InlineText {
     target: String,
     buffer: String,
     rect: egui::Rect,
-    font_px: f32,
+    style: InlineStyle,
     focused_once: bool,
 }
 
@@ -395,7 +422,7 @@ pub fn begin_inline_edit(
     target: &str,
     text: &str,
     rect: egui::Rect,
-    font_px: f32,
+    style: InlineStyle,
 ) {
     ctx.data_mut(|d| {
         d.insert_temp(
@@ -404,7 +431,7 @@ pub fn begin_inline_edit(
                 target: target.to_string(),
                 buffer: text.to_string(),
                 rect,
-                font_px,
+                style,
                 focused_once: false,
             },
         )
@@ -417,14 +444,9 @@ pub fn inline_edit_active(ctx: &egui::Context) -> bool {
         .is_some_and(|frame| frame + 1 >= ctx.cumulative_pass_nr())
 }
 
-/// Target currently being edited under `key`, if any.
-pub fn inline_edit_target(ctx: &egui::Context, key: &str) -> Option<String> {
-    ctx.data(|d| d.get_temp::<InlineText>(egui::Id::new(key)))
-        .map(|s| s.target)
-}
-
-/// Draws the in-place editor for `key`. Enter commits, Shift+Enter adds a line, Esc cancels,
-/// clicking elsewhere commits.
+/// Draws the in-place editor for `key` over the item, in the item's own typeface, size,
+/// colour and alignment. Enter commits, Shift+Enter adds a line, Esc cancels, clicking
+/// elsewhere commits.
 pub fn inline_text_editor(ctx: &egui::Context, key: &str) -> InlineEdit {
     let id = egui::Id::new(key);
     let Some(mut st) = ctx.data(|d| d.get_temp::<InlineText>(id)) else {
@@ -436,53 +458,120 @@ pub fn inline_text_editor(ctx: &egui::Context, key: &str) -> InlineEdit {
     if has_focus {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             result = InlineEdit::Cancel;
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
+            ctx.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })
+                })
+            });
             result = InlineEdit::Commit(st.target.clone(), st.buffer.clone());
         }
     }
     if matches!(result, InlineEdit::Editing) {
-        let font = st.font_px.clamp(13.0, 40.0);
-        let width = st.rect.width().max(180.0);
+        let rect = st.rect;
+        let style = st.style.clone();
+        // Same margin and shrink-to-fit rule as the text source rasteriser.
+        let margin = if style.fit_box {
+            (style.size_px * 0.15).clamp(2.0, 24.0)
+        } else {
+            0.0
+        };
+        let avail = (rect.size() - vec2(2.0 * margin, 2.0 * margin)).max(vec2(8.0, 8.0));
+        let mut font = crate::theme::graphics_font(&style.family, style.weight, style.size_px);
+        let measure = |font: &egui::FontId, text: &str| {
+            ctx.fonts(|f| {
+                f.layout_no_wrap(
+                    if text.is_empty() { " ".into() } else { text.to_string() },
+                    font.clone(),
+                    style.color,
+                )
+                .size()
+            })
+        };
+        if style.fit_box {
+            let sz = measure(&font, &st.buffer);
+            let fit = (avail.x / sz.x.max(1.0)).min(avail.y / sz.y.max(1.0)).min(1.0);
+            font.size *= fit;
+        }
+        let text_size = measure(&font, &st.buffer);
+        let text_h = text_size.y;
+        // Lines only break where the text has newlines, as in the renderer.
+        let edit_w = avail.x.max(text_size.x + 4.0);
+        let top_pad = if style.fit_box {
+            ((rect.height() - text_h) / 2.0).max(0.0)
+        } else {
+            0.0
+        };
+
         egui::Area::new(id.with("area"))
             .order(egui::Order::Foreground)
-            .fixed_pos(st.rect.min)
+            .fixed_pos(rect.min)
             .constrain(false)
-            .default_width(width)
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(INPUT_BG)
-                    .stroke(Stroke::new(1.5_f32, ACCENT))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(egui::Margin::same(6))
-                    .show(ui, |ui| {
-                        ui.set_min_width(width - 12.0);
-                        let resp = ui.add(
+                ui.set_min_size(rect.size());
+                // Dim the rendered graphic underneath so only the editable copy reads.
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::same(2),
+                    crate::theme::with_alpha(crate::theme::MONITOR_BG, 238),
+                );
+                ui.painter().rect_stroke(
+                    rect.expand(1.0),
+                    CornerRadius::same(2),
+                    Stroke::new(1.5_f32, ACCENT),
+                    egui::StrokeKind::Outside,
+                );
+                let inner = egui::Rect::from_min_size(
+                    rect.min + vec2(margin, top_pad),
+                    vec2(edit_w, (rect.height() - top_pad).max(text_h)),
+                );
+                let resp = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                        ui.add(
                             egui::TextEdit::multiline(&mut st.buffer)
                                 .id(edit_id)
                                 .frame(false)
-                                .font(egui::FontId::proportional(font))
-                                .text_color(TEXT)
+                                .margin(egui::Margin::ZERO)
+                                .font(font.clone())
+                                .text_color(style.color)
+                                .horizontal_align(style.align)
                                 .desired_rows(1)
-                                .desired_width(width - 12.0),
+                                .desired_width(edit_w),
+                        )
+                    })
+                    .inner;
+                if !st.focused_once {
+                    resp.request_focus();
+                    if let Some(mut state) = egui::TextEdit::load_state(ctx, edit_id) {
+                        let all = egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(st.buffer.chars().count()),
                         );
-                        if !st.focused_once {
-                            resp.request_focus();
-                            if let Some(mut state) = egui::TextEdit::load_state(ctx, edit_id) {
-                                let all = egui::text::CCursorRange::two(
-                                    egui::text::CCursor::new(0),
-                                    egui::text::CCursor::new(st.buffer.chars().count()),
-                                );
-                                state.cursor.set_char_range(Some(all));
-                                state.store(ctx, edit_id);
-                            }
-                            st.focused_once = true;
-                        } else if resp.lost_focus() {
-                            result = InlineEdit::Commit(st.target.clone(), st.buffer.clone());
-                        }
+                        state.cursor.set_char_range(Some(all));
+                        state.store(ctx, edit_id);
+                    }
+                    st.focused_once = true;
+                } else if resp.lost_focus() {
+                    result = InlineEdit::Commit(st.target.clone(), st.buffer.clone());
+                }
+            });
+        // Key hints in a small pill under the box, outside the graphic.
+        egui::Area::new(id.with("hint"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.left_bottom() + vec2(0.0, 6.0))
+            .constrain(false)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(crate::theme::SURFACE_2)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
                         ui.label(
-                            RichText::new("Enter to apply · Shift+Enter new line · Esc to cancel")
-                                .size(10.5)
-                                .color(TEXT_FAINT),
+                            RichText::new("Enter apply · Shift+Enter new line · Esc cancel")
+                                .size(11.0)
+                                .color(TEXT_MUTED),
                         );
                     });
             });

@@ -423,19 +423,34 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                             .and_then(|l| match &l.content {
                                 zeno_engine::LayerContent::Text(t) => Some((
                                     t.text.fallback_value().clone(),
-                                    *t.font_size.fallback_value(),
+                                    crate::controls::InlineStyle {
+                                        family: t.font_family.clone(),
+                                        weight: t.font_weight,
+                                        size_px: *t.font_size.fallback_value() * editor.zoom,
+                                        color: crate::theme::color_to_egui(
+                                            *t.color.fallback_value(),
+                                        ),
+                                        align: match t.alignment {
+                                            zeno_engine::TextAlignment::Center => {
+                                                egui::Align::Center
+                                            }
+                                            zeno_engine::TextAlignment::Right => egui::Align::Max,
+                                            _ => egui::Align::Min,
+                                        },
+                                        fit_box: false,
+                                    },
                                 )),
                                 _ => None,
                             })
                     });
-                    if let Some((text, size)) = text_layer {
+                    if let Some((text, style)) = text_layer {
                         crate::controls::begin_inline_edit(
                             ui.ctx(),
                             INLINE_TEXT_KEY,
                             &id,
                             &text,
                             rect,
-                            size * editor.zoom,
+                            style,
                         );
                     }
                 }

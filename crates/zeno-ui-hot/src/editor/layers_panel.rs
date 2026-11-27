@@ -316,8 +316,8 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                         RENAME_KEY,
                         &layer_id.to_string(),
                         &layer_name,
-                        label_interact_rect.translate(egui::vec2(-6.0, -4.0)),
-                        13.0,
+                        label_interact_rect,
+                        crate::controls::InlineStyle::ui(),
                     );
                 }
 
