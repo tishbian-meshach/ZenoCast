@@ -86,6 +86,8 @@ impl FilterDialogState {
 
         crate::chrome::modal_backdrop(ctx);
         Window::new("Filters")
+            // Above the modal backdrop, which would otherwise take focus and clicks.
+            .order(egui::Order::Foreground)
             .id(egui::Id::new("zc_filter_dialog"))
             .collapsible(false)
             .resizable(false)

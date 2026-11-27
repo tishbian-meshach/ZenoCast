@@ -42,6 +42,8 @@ impl ImportReportDialog {
                 close_requested = true;
             }
             Window::new("Import report")
+            // Above the modal backdrop, which would otherwise take focus and clicks.
+            .order(egui::Order::Foreground)
                 .id(egui::Id::new("zc_import_report"))
                 .collapsible(false)
                 .resizable(false)

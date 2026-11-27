@@ -773,6 +773,8 @@ impl ZenocastApp {
             let mut result: Option<bool> = None;
             modal_backdrop(ctx);
             egui::Window::new(title)
+            // Above the modal backdrop, which would otherwise take focus and clicks.
+            .order(egui::Order::Foreground)
                 .id(egui::Id::new("zc_confirm"))
                 .collapsible(false)
                 .resizable(false)

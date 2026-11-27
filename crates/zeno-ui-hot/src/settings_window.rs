@@ -125,6 +125,8 @@ impl ZenocastApp {
         crate::chrome::modal_backdrop(ctx);
         let mut open = true;
         egui::Window::new("Settings")
+            // Above the modal backdrop, which would otherwise take focus and clicks.
+            .order(egui::Order::Foreground)
             .id(egui::Id::new("zc_settings"))
             .collapsible(false)
             .resizable(false)

@@ -652,6 +652,8 @@ impl FirstRunWizard {
         crate::chrome::modal_backdrop(ctx);
 
         Window::new("Setup Wizard")
+            // Above the modal backdrop, which would otherwise take focus and clicks.
+            .order(egui::Order::Foreground)
             .id(egui::Id::new("zc_setup_wizard"))
             .collapsible(false)
             .resizable(false)

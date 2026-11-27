@@ -482,6 +482,8 @@ impl SourceDialogState {
                 let mut picked: Option<(String, SourceKind)> = None;
                 let mut cancel = false;
                 Window::new("Add Source")
+            // Above the modal backdrop, which would otherwise take focus and clicks.
+            .order(egui::Order::Foreground)
                     .id(egui::Id::new("zc_add_source"))
                     .collapsible(false)
                     .resizable(false)
@@ -613,6 +615,8 @@ impl SourceDialogState {
 
                 let mut close_clicked = false;
                 Window::new(title.clone())
+            // Above the modal backdrop, which would otherwise take focus and clicks.
+            .order(egui::Order::Foreground)
                     .id(egui::Id::new("zc_source_props"))
                     .collapsible(false)
                     .resizable(false)
