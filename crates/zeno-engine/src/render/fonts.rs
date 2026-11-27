@@ -45,6 +45,13 @@ pub fn font_for(family: &str, weight: u16) -> FontRef<'static> {
     FontRef::try_from_slice(bytes).expect("bundled font is valid")
 }
 
+/// Scale for a font size given in em pixels (CSS / egui convention). `PxScale` alone sets
+/// the ascent-to-descent height, which renders Inter about 20% smaller than requested.
+pub fn em_scale(font: &FontRef<'static>, em_px: f32) -> PxScale {
+    let upem = font.units_per_em().unwrap_or(1000.0).max(1.0);
+    PxScale::from(em_px * font.height_unscaled() / upem)
+}
+
 /// Horizontal alignment of lines within a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Align {
@@ -151,7 +158,7 @@ fn draw_lines(
     block_width: f32,
     origin_y: f32,
 ) {
-    let sf = font.as_scaled(PxScale::from(px));
+    let sf = font.as_scaled(em_scale(&font, px));
     let line_h = (sf.height() + sf.line_gap()) * style.line_height.max(0.1);
     let color = [
         (style.color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -175,7 +182,7 @@ fn draw_lines(
             if let Some(p) = prev {
                 x += sf.kern(p, gid) + spacing;
             }
-            let glyph = gid.with_scale_and_position(px, ab_glyph::point(x, baseline));
+            let glyph = gid.with_scale_and_position(sf.scale(), ab_glyph::point(x, baseline));
             x += sf.h_advance(gid);
             prev = Some(gid);
             let Some(outlined) = font.outline_glyph(glyph) else {
@@ -214,7 +221,7 @@ struct BlockLayout {
 fn layout_block(text: &str, style: &TextStyle) -> BlockLayout {
     let font = font_for(style.family, style.weight);
     let px = style.size_px.clamp(1.0, 1000.0);
-    let sf = font.as_scaled(PxScale::from(px));
+    let sf = font.as_scaled(em_scale(&font, px));
     let spacing = style.letter_spacing;
     let lines = wrap_lines(&sf, text, spacing, style.max_width);
     let line_h = (sf.height() + sf.line_gap()) * style.line_height.max(0.1);
@@ -277,7 +284,7 @@ pub fn rasterize_in_box(text: &str, style: &TextStyle, width: u32, height: u32) 
     let font = font_for(style.family, style.weight);
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
     let measure = |px: f32| {
-        let sf = font.as_scaled(PxScale::from(px));
+        let sf = font.as_scaled(em_scale(&font, px));
         let spacing = style.letter_spacing * px / style.size_px.max(1.0);
         let widest = lines
             .iter()

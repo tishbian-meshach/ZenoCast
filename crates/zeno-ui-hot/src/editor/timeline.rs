@@ -273,13 +273,19 @@ fn ui_dopesheet(editor: &mut OverlayEditor, ui: &mut Ui) {
                 [Pos2::new(mx, ruler_rect.min.y), Pos2::new(mx, rect.max.y)],
                 Stroke::new(1.0_f32, AMBER_WARN),
             );
-            painter.text(
-                Pos2::new(mx + 2.0, ruler_rect.min.y + 12.0),
-                Align2::LEFT_TOP,
-                &marker.name,
-                FontId::proportional(12.0),
-                AMBER_WARN,
-            );
+            // Markers on a region boundary are already labelled by the region.
+            let on_boundary = (mx - in_x).abs() < 6.0
+                || (mx - loop_x).abs() < 6.0
+                || (mx - track_rect.min.x).abs() < 6.0;
+            if !on_boundary {
+                painter.text(
+                    Pos2::new(mx + 2.0, ruler_rect.min.y + 12.0),
+                    Align2::LEFT_TOP,
+                    &marker.name,
+                    FontId::proportional(12.0),
+                    AMBER_WARN,
+                );
+            }
         }
     }
 
