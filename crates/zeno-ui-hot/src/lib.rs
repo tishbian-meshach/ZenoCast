@@ -8,6 +8,7 @@ pub mod audio;
 pub mod button;
 pub mod chrome;
 pub mod controls;
+pub mod data_feed;
 pub mod data_panel;
 pub mod dock;
 pub mod editor;
@@ -17,9 +18,7 @@ pub mod hotkeys_tab;
 pub mod icon;
 pub mod import_dialog;
 pub mod live_graph;
-pub mod log_viewer;
 pub mod outputs;
-pub mod overlay_control;
 pub mod overlay_live;
 pub mod preferences;
 pub mod project;
@@ -27,7 +26,6 @@ pub mod remote;
 pub mod settings;
 pub mod settings_window;
 pub mod source_dialog;
-pub mod spreadsheet_panel;
 pub mod theme;
 pub mod toast;
 pub mod transform_gizmo;
@@ -83,14 +81,11 @@ pub use icon::{
     paint_lucide_icon, show_aligned_tooltip, IconButton, IconKind,
 };
 pub use import_dialog::ImportReportDialog;
-pub use log_viewer::{LogEntry, LogRingBuffer, LogSeverity, LogViewerPanel};
-pub use overlay_control::ui_overlay_lifecycle_panel;
 pub use project::{
     Autosaver, Project, ProjectError, SceneDefinition, SourceDefinition, SourceKind,
 };
 pub use settings::{AudioSettings, HotkeySettings, OutputSettings, StudioSettings, VideoSettings};
 pub use source_dialog::{SourceDialogAction, SourceDialogMode, SourceDialogState};
-pub use spreadsheet_panel::{ui_spreadsheet_links_panel, SpreadsheetPanelState};
 pub use theme::{
     apply_theme, color_to_egui, ACCENT, AMBER_WARN, BORDER_WIDTH, BUTTON_HEIGHT, CORNER_RADIUS,
     GREEN_OK, GRID_UNIT, RED_LIVE, ROW_HEIGHT_LIST, SURFACE_0, SURFACE_1, SURFACE_2, SURFACE_3,

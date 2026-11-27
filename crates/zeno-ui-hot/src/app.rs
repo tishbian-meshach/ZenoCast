@@ -2248,6 +2248,8 @@ impl ZenocastApp {
             ActionId::AutoTransition => {
                 self.execute_auto();
             }
+            ActionId::OverlayPlayIn => self.overlay_play_in(),
+            ActionId::OverlayPlayOut => self.overlay_play_out(),
             ActionId::NextScene => {
                 self.next_scene();
             }
@@ -2963,6 +2965,7 @@ impl ZenocastApp {
             ctx.send_viewport_cmd(cmd);
         }
         self.poll_file_picks();
+        self.poll_data_feed();
         self.handle_close_request(ctx);
         self.draw_top_bar(ctx);
         self.draw_status_bar(ctx);

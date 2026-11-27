@@ -24,6 +24,7 @@ pub enum PickPurpose {
     OpenProject,
     SaveProjectAs,
     ImportGraphic,
+    LinkSpreadsheet,
 }
 
 /// A native file dialog running on a helper thread so the engine keeps ticking.
@@ -120,7 +121,11 @@ impl ZenocastApp {
         let spawned = std::thread::Builder::new()
             .name("zc-file-dialog".into())
             .spawn(move || {
-                let mut dialog = if purpose == PickPurpose::ImportGraphic {
+                let mut dialog = if purpose == PickPurpose::LinkSpreadsheet {
+                    rfd::FileDialog::new()
+                        .add_filter("Spreadsheet", &["xlsx", "xlsm", "csv", "tsv"])
+                        .add_filter("All Files", &["*"])
+                } else if purpose == PickPurpose::ImportGraphic {
                     rfd::FileDialog::new()
                         .add_filter("Lottie or Photoshop", &["json", "psd"])
                         .add_filter("All Files", &["*"])
@@ -133,7 +138,9 @@ impl ZenocastApp {
                     dialog = dialog.set_directory(dir);
                 }
                 let picked = match purpose {
-                    PickPurpose::OpenProject | PickPurpose::ImportGraphic => dialog.pick_file(),
+                    PickPurpose::OpenProject
+                    | PickPurpose::ImportGraphic
+                    | PickPurpose::LinkSpreadsheet => dialog.pick_file(),
                     PickPurpose::SaveProjectAs => dialog.set_file_name(&file_name).save_file(),
                 };
                 let _ = tx.send(picked);
@@ -237,6 +244,11 @@ impl ZenocastApp {
         }
     }
 
+    /// Control Room › Link spreadsheet.
+    pub fn request_link_spreadsheet(&mut self) {
+        self.spawn_pick(PickPurpose::LinkSpreadsheet);
+    }
+
     /// File › Save As.
     pub fn request_save_project_as(&mut self) {
         self.spawn_pick(PickPurpose::SaveProjectAs);
@@ -296,6 +308,7 @@ impl ZenocastApp {
                 PickPurpose::OpenProject => self.open_project_with_feedback(path),
                 PickPurpose::SaveProjectAs => self.save_project_with_feedback(path),
                 PickPurpose::ImportGraphic => self.import_graphic(&path),
+                PickPurpose::LinkSpreadsheet => self.link_data_feed(path),
             }
         }
     }

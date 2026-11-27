@@ -20,6 +20,8 @@ Complete keyboard shortcut reference for Zenocast Studio, modeled on OBS Studio 
 | --- | --- | :---: | --- |
 | Cut (Preview → Program immediately) | *(unbound by default)* | ✓ | Immediately cuts Preview to Program without transition animation. |
 | Trigger Transition (Auto) | *(unbound by default)* | ✓ | Executes configured transition (Fade/Slide/Wipe) from Preview to Program. |
+| Graphics: Play In | *(unbound by default)* | ✓ | Plays the overlay's In animation and holds its Loop range on air. |
+| Graphics: Play Out | *(unbound by default)* | ✓ | Plays the overlay's Out animation, then hides it. |
 | Next Scene | *(unbound by default)* | ✓ | Steps forward through the scenes list. |
 | Previous Scene | *(unbound by default)* | ✓ | Steps backward through the scenes list. |
 | Toggle Studio Mode | *(unbound by default)* | ✓ | Toggles between Direct Mode and Dual-Bus Studio Mode. |

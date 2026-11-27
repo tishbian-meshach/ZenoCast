@@ -37,7 +37,7 @@ Requests without it get `401 {"error": "Unauthorized"}`.
 | POST | `/api/v1/record/start`, `/api/v1/record/stop` | – | Start/stop recording (timestamped file in the recordings folder) |
 | POST | `/api/v1/data/set` | `{"path": "match.team1.score", "value": 2}` | Sets a live data value (applied immediately) |
 | GET | `/api/v1/data/get?path=match.team1.score` | – | Reads a live data value (`404` if missing) |
-| POST | `/api/v1/overlay/trigger` | `{"overlay_id": "lower_third", "action": "play_in"}` | Stores the trigger as live data `overlays.<id>.last_action` and broadcasts it |
+| POST | `/api/v1/overlay/trigger` | `{"overlay_id": "lower_third", "action": "play_in"}` | Cues the overlay on air: `play_in`, `play_out` or `toggle` (same as Control Room → Graphics). Also stored as live data `overlays.<id>.last_action` and broadcast |
 
 ### Examples
 

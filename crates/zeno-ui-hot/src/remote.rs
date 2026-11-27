@@ -57,7 +57,19 @@ impl ZenocastApp {
                 ControlCommand::StartRecord if !self.is_recording => self.toggle_recording(),
                 ControlCommand::StopRecord if self.is_recording => self.toggle_recording(),
                 ControlCommand::OverlayTrigger { overlay_id, action } => {
+                    // There is one overlay (the Overlay Editor composition); the id is kept
+                    // in live data so scripts can tell their own triggers apart.
                     tracing::info!("Overlay trigger '{}' → {}", overlay_id, action);
+                    match action.as_str() {
+                        "play_in" | "in" | "show" => self.overlay_play_in(),
+                        "play_out" | "out" | "hide" => self.overlay_play_out(),
+                        "toggle" => match self.overlay_phase() {
+                            Some(zeno_core::LifecyclePhase::In)
+                            | Some(zeno_core::LifecyclePhase::Loop) => self.overlay_play_out(),
+                            _ => self.overlay_play_in(),
+                        },
+                        other => tracing::warn!("Unknown overlay action '{}'", other),
+                    }
                     self.data_store
                         .set(format!("overlays.{overlay_id}.last_action"), action);
                 }

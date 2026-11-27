@@ -262,7 +262,7 @@ This log records major architectural and implementation choices, defaults select
   - Zero-Pop Interruption Blending: When `play_out` is triggered mid-entrance or `play_in` is triggered mid-exit, `effective_alpha()` computes the normalized instantaneous opacity without snapping or 1-frame pops.
   - Multi-Overlay Management: `LifecycleManager` coordinates multiple independent screen overlays with per-overlay triggers and broadcast-wide "All In" / "All Out" commands.
 - **Broadcast Operator UI**:
-  - Implemented `ui_overlay_lifecycle_panel` displaying per-overlay live status chips, phase indicators (Hidden / In / Loop / Out), progress bars, ping-pong loop toggles, and instant manual triggers.
+  - Control Room → Graphics: Play In / Play Out cue the overlay with the engine `LifecycleController` (In range, held Loop range, Out range, then hidden on air).
 - **M10b Acceptance Validation**: Verified via `tests/lifecycle_test.rs`:
   - Overlay Play In plays entrance, smoothly loops, and Play Out cuts cleanly to hidden.
   - Ping-pong loop toggles and oscillates correctly between start and end bounds.
@@ -284,7 +284,7 @@ This log records major architectural and implementation choices, defaults select
     - Multi-cell ranges (e.g. `A1:C10`) are ingested into 2D tables (`DataValue::Table`) and indexed row/cell subkeys.
     - Repeater layers (`LayerContent::Repeater`) instance their template group once per data row up to `max_rows`, applying incremental positional offsets (`row_offset`).
 - **Broadcast Operator UI**:
-  - Implemented `ui_spreadsheet_links_panel` with status badges (OK, WARN, ERR), live value displays, binding editor, and interactive 2D grid cell picker.
+  - Control Room → Spreadsheet feed: link an .xlsx/.csv whose column A holds data keys and column B values; the file is re-read on save and written to the live data store.
 - **M10c Acceptance Validation**: Verified via `tests/spreadsheet_integration_test.rs`:
   - Editing a cell in a spreadsheet file updates bound scoreboard text and fires `score_change` state transition.
   - Missing or locked file retains last good values in `DataStore` and presents warning status badge.
@@ -486,8 +486,8 @@ This log records major architectural and implementation choices, defaults select
 - **Crash Recovery & Autosave (`CrashRecoveryManager`)**:
   - Session locking (`session.lock`) and atomic JSON snapshotting (`autosave.json`) every 30s.
   - Automatic detection of unclean process terminations on subsequent launches with project state restoration.
-- **Studio Log Viewer & Performance HUD (`zeno-ui`)**:
-  - `LogRingBuffer` with severity filtering, live text query search, and auto-scroll adhering to flat neutral theme tokens.
+- **Diagnostics (`zeno-ui`)**:
+  - Logs are written through `tracing`; there is no in-app log viewer.
   - Performance Stats overlay (View → Performance Stats): render FPS, frame time, source and audio-channel counts, and live encoder statistics.
 - **M18 Acceptance Validation**: Verified via `tests/hardening_test.rs`:
   - SRT URL parsing and MPEG-TS FFmpeg arguments validated.

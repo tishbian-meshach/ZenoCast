@@ -7,7 +7,8 @@
 
 use std::sync::Arc;
 
-use zeno_engine::ZenoRenderer;
+use zeno_core::LifecyclePhase;
+use zeno_engine::{Composition, LifecycleController, ZenoRenderer};
 
 use crate::app::{string_to_source_id, ZenocastApp};
 use crate::project::SourceKind;
@@ -19,11 +20,55 @@ pub struct OverlayLive {
     target: Option<(wgpu::Texture, Arc<wgpu::TextureView>, u32, u32)>,
     /// The render registered with egui, for the Overlay Editor canvas.
     pub texture_id: Option<egui::TextureId>,
+    /// On-air cue (Play In / Loop / Play Out). `None` until the operator first cues the
+    /// overlay; until then it simply follows the editor playhead.
+    pub cue: Option<LifecycleController>,
 }
 
 impl ZenocastApp {
+    /// Plays the overlay's In animation, then holds it in its Loop range.
+    pub fn overlay_play_in(&mut self) {
+        let comp = &self.overlay_editor.composition;
+        let lifecycle = comp.lifecycle.clone().unwrap_or_default();
+        let name = self.overlay_editor.name.clone();
+        let cue = self
+            .overlay_live
+            .cue
+            .get_or_insert_with(|| LifecycleController::new(uuid::Uuid::new_v4(), name, lifecycle.clone()));
+        if cue.phase == LifecyclePhase::Hidden {
+            cue.lifecycle = lifecycle; // pick up In/Loop/Out edits made since the last cue
+        }
+        cue.play_in();
+        self.overlay_editor.clock.pause();
+    }
+
+    /// Plays the overlay's Out animation; it is hidden on air when it ends.
+    pub fn overlay_play_out(&mut self) {
+        if let Some(cue) = self.overlay_live.cue.as_mut() {
+            cue.play_out();
+        }
+    }
+
+    /// Current on-air phase, or `None` while the overlay just follows the editor.
+    pub fn overlay_phase(&self) -> Option<LifecyclePhase> {
+        self.overlay_live.cue.as_ref().map(|c| c.phase)
+    }
+
+    /// Drops the cue so the overlay follows the editor playhead again.
+    pub fn overlay_release_cue(&mut self) {
+        self.overlay_live.cue = None;
+    }
+
     /// Advances the overlay editor's playhead while playing.
     pub fn tick_overlay_clock(&mut self, dt: f64) {
+        if let Some(cue) = self.overlay_live.cue.as_mut() {
+            if cue.phase != LifecyclePhase::Hidden {
+                cue.step(dt);
+                let t = cue.current_time;
+                self.overlay_editor.clock.seek(t);
+            }
+            return;
+        }
         let clock = &mut self.overlay_editor.clock;
         if clock.is_playing() {
             let t = clock.time();
@@ -90,15 +135,21 @@ impl ZenocastApp {
         let Some((_, view, _, _)) = live.target.as_ref() else {
             return Vec::new();
         };
-        renderer.render_composition(
-            &device,
-            &queue,
-            comp,
-            self.overlay_editor.clock.time(),
-            view,
-            w,
-            h,
-        );
+        // Hidden after Play Out: nothing goes on air. The editor canvas then falls back to
+        // its own preview so the operator can keep working on the graphic.
+        let hidden = live
+            .cue
+            .as_ref()
+            .is_some_and(|c| c.phase == LifecyclePhase::Hidden);
+        let empty;
+        let (render_comp, time) = if hidden {
+            empty = Composition::new(w, h, comp.frames_per_second, comp.duration_seconds);
+            (&empty, 0.0)
+        } else {
+            (comp, self.overlay_editor.clock.time())
+        };
+        renderer.render_composition(&device, &queue, render_comp, time, view, w, h);
+        self.overlay_editor.live_texture = if hidden { None } else { live.texture_id };
         ids.into_iter()
             .map(|id| (string_to_source_id(&id), view.clone()))
             .collect()

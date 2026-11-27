@@ -26,6 +26,8 @@ pub struct DataPanelState {
     pub filter: String,
     /// In-progress edits of existing values, keyed by path.
     pub edits: std::collections::HashMap<String, String>,
+    /// Spreadsheet feed runtime state.
+    pub feed: crate::data_feed::FeedState,
 }
 
 /// Data keys used by the scoreboard.
@@ -102,6 +104,8 @@ impl ZenocastApp {
                                     self.control_room_scenes(ui, main_w);
                                     ui.add_space(22.0);
                                     self.control_room_scoreboard(ui, main_w);
+                                    ui.add_space(22.0);
+                                    self.control_room_graphics(ui);
                                 },
                             );
                             ui.add_space(20.0);
@@ -113,6 +117,8 @@ impl ZenocastApp {
                                     self.control_room_output(ui);
                                     ui.add_space(14.0);
                                     self.control_room_data(ui);
+                                    ui.add_space(14.0);
+                                    self.control_room_feed(ui);
                                     ui.add_space(14.0);
                                     self.control_room_remote(ui);
                                 },
@@ -618,6 +624,188 @@ impl ZenocastApp {
                 }
             });
         });
+    }
+
+    fn control_room_graphics(&mut self, ui: &mut Ui) {
+        use zeno_core::LifecyclePhase;
+        let has_source = self
+            .project
+            .scenes
+            .iter()
+            .flat_map(|s| &s.sources)
+            .any(|d| d.kind == crate::project::SourceKind::ArxOverlay);
+        let phase = self.overlay_phase();
+        heading(ui, "Graphics", |ui| {
+            info_hint(
+                ui,
+                "Play In runs the overlay's In range, then holds its Loop range on air. \
+                 Play Out runs the Out range and hides it. Edit the ranges on the Overlay \
+                 Editor timeline.",
+            );
+        });
+        panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                ui.painter().rect_filled(r, CornerRadius::same(8), SURFACE_2);
+                paint_lucide_icon(
+                    ui.painter(),
+                    IconKind::PenTool,
+                    r.shrink(9.0),
+                    Stroke::new(1.5_f32, TEXT_MUTED),
+                );
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(&self.overlay_editor.name)
+                            .font(strong(14.0))
+                            .color(TEXT),
+                    );
+                    let (text, color) = match phase {
+                        None => ("Follows the editor playhead", TEXT_MUTED),
+                        Some(LifecyclePhase::Hidden) => ("Hidden", TEXT_MUTED),
+                        Some(LifecyclePhase::In) => ("Playing in", ACCENT),
+                        Some(LifecyclePhase::Loop) => ("On air", RED_LIVE),
+                        Some(LifecyclePhase::Out) => ("Playing out", theme::AMBER_WARN),
+                    };
+                    ui.horizontal(|ui| {
+                        status_dot(ui, color);
+                        ui.label(RichText::new(text).size(12.5).color(color));
+                    });
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let showing = matches!(
+                        phase,
+                        Some(LifecyclePhase::In) | Some(LifecyclePhase::Loop)
+                    );
+                    if Button::new("Play Out")
+                        .secondary()
+                        .enabled(showing)
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.overlay_play_out();
+                    }
+                    if Button::new("Play In")
+                        .primary()
+                        .icon(IconKind::Play)
+                        .enabled(!showing)
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.overlay_play_in();
+                    }
+                    if phase.is_some()
+                        && IconButton::new(IconKind::RotateCcw)
+                            .ghost(true)
+                            .tooltip("Release: follow the editor playhead again")
+                            .show(ui)
+                            .clicked()
+                    {
+                        self.overlay_release_cue();
+                    }
+                });
+            });
+            if !has_source {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Add a Motion Graphics source to a scene to show this overlay on air.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_FAINT),
+                );
+            }
+        });
+        if matches!(phase, Some(LifecyclePhase::In) | Some(LifecyclePhase::Out)) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn control_room_feed(&mut self, ui: &mut Ui) {
+        use crate::data_feed::FeedStatus;
+        heading(ui, "Spreadsheet feed", |ui| {
+            info_hint(
+                ui,
+                "Column A holds the key (for example match.team1.score), column B the value. \
+                 Saving the file updates the show within a second.",
+            );
+        });
+        panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let Some(path) = self.project.data_feed.clone() else {
+                ui.label(
+                    RichText::new("Run scores and titles from Excel or a CSV file.")
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(8.0);
+                if Button::new("Link spreadsheet…")
+                    .secondary()
+                    .icon(IconKind::Plug)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.request_link_spreadsheet();
+                }
+                return;
+            };
+            let file = std::path::Path::new(&path)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.clone());
+            let (color, detail) = match &self.data_panel_state.feed.status {
+                FeedStatus::Synced { at, values } => {
+                    let secs = at.elapsed().as_secs();
+                    let ago = if secs < 2 {
+                        "just now".to_string()
+                    } else if secs < 120 {
+                        format!("{secs} s ago")
+                    } else {
+                        format!("{} min ago", secs / 60)
+                    };
+                    (
+                        GREEN_OK,
+                        format!(
+                            "{values} value{} · updated {ago}",
+                            if *values == 1 { "" } else { "s" }
+                        ),
+                    )
+                }
+                FeedStatus::Error(e) => (theme::AMBER_WARN, e.clone()),
+                FeedStatus::Idle => (TEXT_FAINT, "Waiting for the first read".into()),
+            };
+            ui.horizontal(|ui| {
+                status_dot(ui, color);
+                ui.add(
+                    egui::Label::new(RichText::new(&file).font(strong(13.0)).color(TEXT))
+                        .truncate(),
+                )
+                .on_hover_text(&path);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if IconButton::new(IconKind::X)
+                        .ghost(true)
+                        .tooltip("Unlink (values already applied are kept)")
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.unlink_data_feed();
+                    }
+                    if IconButton::new(IconKind::RefreshCw)
+                        .ghost(true)
+                        .tooltip("Read the file again now")
+                        .show(ui)
+                        .clicked()
+                    {
+                        self.data_panel_state.feed.request_sync();
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            ui.label(RichText::new(detail).size(12.0).color(TEXT_MUTED));
+        });
+        if matches!(self.data_panel_state.feed.status, FeedStatus::Synced { .. }) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
     }
 
     fn control_room_remote(&mut self, ui: &mut Ui) {

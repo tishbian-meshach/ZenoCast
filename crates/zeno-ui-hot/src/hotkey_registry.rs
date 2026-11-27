@@ -24,6 +24,8 @@ pub enum ActionId {
     NextScene,
     PreviousScene,
     ToggleStudioMode,
+    OverlayPlayIn,
+    OverlayPlayOut,
 
     // --- Section 3: Live Studio editing ---
     Undo,
@@ -107,6 +109,8 @@ impl ActionId {
             Self::NextScene => "next_scene",
             Self::PreviousScene => "previous_scene",
             Self::ToggleStudioMode => "toggle_studio_mode",
+            Self::OverlayPlayIn => "overlay_play_in",
+            Self::OverlayPlayOut => "overlay_play_out",
 
             Self::Undo => "undo",
             Self::Redo => "redo",
@@ -187,6 +191,8 @@ impl ActionId {
             "next_scene" => Some(Self::NextScene),
             "previous_scene" => Some(Self::PreviousScene),
             "toggle_studio_mode" => Some(Self::ToggleStudioMode),
+            "overlay_play_in" => Some(Self::OverlayPlayIn),
+            "overlay_play_out" => Some(Self::OverlayPlayOut),
 
             "undo" => Some(Self::Undo),
             "redo" => Some(Self::Redo),
@@ -826,6 +832,24 @@ pub static MASTER_ACTION_DEFINITIONS: &[ActionMetadata] = &[
         alias_combo_str: None,
         global_eligible: true,
         description: "Executes configured transition (Fade/Slide/Wipe) from Preview to Program.",
+    },
+    ActionMetadata {
+        id: ActionId::OverlayPlayIn,
+        category: ActionCategory::SceneAndTransition,
+        name: "Graphics: Play In",
+        default_combo_str: "",
+        alias_combo_str: None,
+        global_eligible: true,
+        description: "Plays the overlay's In animation and holds its Loop range on air.",
+    },
+    ActionMetadata {
+        id: ActionId::OverlayPlayOut,
+        category: ActionCategory::SceneAndTransition,
+        name: "Graphics: Play Out",
+        default_combo_str: "",
+        alias_combo_str: None,
+        global_eligible: true,
+        description: "Plays the overlay's Out animation, then hides it.",
     },
     ActionMetadata {
         id: ActionId::NextScene,

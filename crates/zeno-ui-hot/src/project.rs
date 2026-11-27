@@ -194,6 +194,9 @@ pub struct Project {
     /// Live data values (scoreboard, titles…) saved with the show.
     #[serde(default)]
     pub live_data: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Spreadsheet (CSV / XLSX) that feeds live data: column A key, column B value.
+    #[serde(default)]
+    pub data_feed: Option<String>,
     #[serde(skip, default)]
     pub preview_working_sources: Option<(String, Vec<SourceDefinition>)>,
 }
@@ -425,6 +428,7 @@ impl Default for Project {
                 .unwrap_or_default()
                 .as_secs(),
             live_data: Default::default(),
+            data_feed: None,
             preview_working_sources: None,
         }
     }
