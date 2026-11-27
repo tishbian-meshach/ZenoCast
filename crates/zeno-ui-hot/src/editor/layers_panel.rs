@@ -303,7 +303,7 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                     let can_back = cur_idx_opt.is_some_and(|i| i > 0);
 
                     if ui
-                        .add_enabled(can_front, Button::new("Bring to Front\tCtrl+Shift+]"))
+                        .add_enabled(can_front, Button::new("Bring to Front").shortcut_text("Ctrl+Shift+]"))
                         .clicked()
                     {
                         if let Some(i) = cur_idx_opt {
@@ -312,7 +312,7 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                         ui.close_menu();
                     }
                     if ui
-                        .add_enabled(can_front, Button::new("Bring Forward\tCtrl+]"))
+                        .add_enabled(can_front, Button::new("Bring Forward").shortcut_text("Ctrl+]"))
                         .clicked()
                     {
                         if let Some(i) = cur_idx_opt {
@@ -321,7 +321,7 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                         ui.close_menu();
                     }
                     if ui
-                        .add_enabled(can_back, Button::new("Send Backward\tCtrl+["))
+                        .add_enabled(can_back, Button::new("Send Backward").shortcut_text("Ctrl+["))
                         .clicked()
                     {
                         if let Some(i) = cur_idx_opt {
@@ -330,7 +330,7 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                         ui.close_menu();
                     }
                     if ui
-                        .add_enabled(can_back, Button::new("Send to Back\tCtrl+Shift+["))
+                        .add_enabled(can_back, Button::new("Send to Back").shortcut_text("Ctrl+Shift+["))
                         .clicked()
                     {
                         if let Some(i) = cur_idx_opt {

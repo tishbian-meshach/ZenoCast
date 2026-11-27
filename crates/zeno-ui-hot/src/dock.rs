@@ -577,6 +577,7 @@ impl<'a> StudioTabViewer<'a> {
         canvas_w: f32,
         canvas_h: f32,
     ) {
+        ui.set_min_width(260.0);
         let sources = self.project.editable_sources(self.studio_mode);
         let src_idx_opt = sources.iter().position(|s| s.id == sel_id);
         let src_def_opt = src_idx_opt.and_then(|i| sources.get(i).cloned());
@@ -682,7 +683,7 @@ impl<'a> StudioTabViewer<'a> {
         let can_back = src_idx_opt.is_some_and(|i| i > 0);
         ui.menu_button("Order", |ui| {
             if ui
-                .add_enabled(can_front, egui::Button::new("Move to Top\tCtrl+Shift+]"))
+                .add_enabled(can_front, egui::Button::new("Move to Top").shortcut_text("Ctrl+Shift+]"))
                 .clicked()
             {
                 if let (Some(idx), Some(sc_id)) = (src_idx_opt, sc_id_opt.clone()) {
@@ -698,7 +699,7 @@ impl<'a> StudioTabViewer<'a> {
                 ui.close_menu();
             }
             if ui
-                .add_enabled(can_front, egui::Button::new("Move Up\tCtrl+]"))
+                .add_enabled(can_front, egui::Button::new("Move Up").shortcut_text("Ctrl+]"))
                 .clicked()
             {
                 if let (Some(idx), Some(sc_id)) = (src_idx_opt, sc_id_opt.clone()) {
@@ -713,7 +714,7 @@ impl<'a> StudioTabViewer<'a> {
                 ui.close_menu();
             }
             if ui
-                .add_enabled(can_back, egui::Button::new("Move Down\tCtrl+["))
+                .add_enabled(can_back, egui::Button::new("Move Down").shortcut_text("Ctrl+["))
                 .clicked()
             {
                 if let (Some(idx), Some(sc_id)) = (src_idx_opt, sc_id_opt.clone()) {
@@ -728,7 +729,7 @@ impl<'a> StudioTabViewer<'a> {
                 ui.close_menu();
             }
             if ui
-                .add_enabled(can_back, egui::Button::new("Move to Bottom\tCtrl+Shift+["))
+                .add_enabled(can_back, egui::Button::new("Move to Bottom").shortcut_text("Ctrl+Shift+["))
                 .clicked()
             {
                 if let (Some(idx), Some(sc_id)) = (src_idx_opt, sc_id_opt.clone()) {
@@ -747,7 +748,7 @@ impl<'a> StudioTabViewer<'a> {
 
         // 12. Transform Submenu
         ui.menu_button("Transform", |ui| {
-            if ui.button("Reset Transform\tCtrl+R").clicked() {
+            if ui.add(egui::Button::new("Reset Transform").shortcut_text("Ctrl+R")).clicked() {
                 *self.trigger_snapshot_undo = true;
                 if let Some(srcs) = self.project.editable_sources_mut(self.studio_mode) {
                     if let Some(s) = srcs.iter_mut().find(|s| s.id == *sel_id) {
@@ -815,7 +816,7 @@ impl<'a> StudioTabViewer<'a> {
                 }
                 ui.close_menu();
             }
-            if ui.button("Fit to Screen\tCtrl+F").clicked() {
+            if ui.add(egui::Button::new("Fit to Screen").shortcut_text("Ctrl+F")).clicked() {
                 *self.trigger_snapshot_undo = true;
                 if let Some(srcs) = self.project.editable_sources_mut(self.studio_mode) {
                     if let Some(s) = srcs.iter_mut().find(|s| s.id == *sel_id) {
@@ -855,7 +856,7 @@ impl<'a> StudioTabViewer<'a> {
                 }
                 ui.close_menu();
             }
-            if ui.button("Center to Screen\tCtrl+D").clicked() {
+            if ui.add(egui::Button::new("Center to Screen").shortcut_text("Ctrl+D")).clicked() {
                 *self.trigger_snapshot_undo = true;
                 if let Some(srcs) = self.project.editable_sources_mut(self.studio_mode) {
                     if let Some(s) = srcs.iter_mut().find(|s| s.id == *sel_id) {
@@ -892,7 +893,7 @@ impl<'a> StudioTabViewer<'a> {
         });
 
         // 14. Copy / Paste (Reference) / Paste (Duplicate)
-        if ui.button("Copy\tCtrl+C").clicked() {
+        if ui.add(egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
             if let Some(ref s) = src_def_opt {
                 *self.clipboard_source = Some(s.clone());
             }
@@ -902,7 +903,7 @@ impl<'a> StudioTabViewer<'a> {
         if ui
             .add_enabled(
                 can_paste,
-                egui::Button::new("Paste (Reference)\tCtrl+Shift+V"),
+                egui::Button::new("Paste (Reference)").shortcut_text("Ctrl+Shift+V"),
             )
             .clicked()
         {
@@ -910,7 +911,7 @@ impl<'a> StudioTabViewer<'a> {
             ui.close_menu();
         }
         if ui
-            .add_enabled(can_paste, egui::Button::new("Paste (Duplicate)\tCtrl+V"))
+            .add_enabled(can_paste, egui::Button::new("Paste (Duplicate)").shortcut_text("Ctrl+V"))
             .clicked()
         {
             *self.trigger_paste_duplicate = true;
@@ -965,7 +966,7 @@ impl<'a> StudioTabViewer<'a> {
         let del_btn = if is_locked {
             egui::Button::new("Remove Source (Locked)")
         } else {
-            egui::Button::new("Remove Source\tDelete")
+            egui::Button::new("Remove Source").shortcut_text("Delete")
         };
         if ui.add(del_btn).clicked() {
             if is_locked {
@@ -988,158 +989,11 @@ impl<'a> StudioTabViewer<'a> {
             *self.trigger_open_edit_source = Some(sel_id.to_string());
             ui.close_menu();
         }
-
-        ui.separator();
-        ui.label(egui::RichText::new("Source Hotkeys (OBS Parity)").strong());
-        let src_hk = self
-            .project
-            .settings
-            .hotkeys
-            .registry
-            .source_hotkeys
-            .get(sel_id)
-            .cloned()
-            .unwrap_or_default();
-
-        // Mute/Unmute
-        let mute_str = src_hk.mute.unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.label("Mute/Unmute:");
-            let btn_text = if mute_str.is_empty() {
-                egui::RichText::new("None").color(TEXT_MUTED)
-            } else {
-                egui::RichText::new(&mute_str).strong()
-            };
-            if ui.button(btn_text).clicked() {
-                *self.rebinding_target = Some(crate::hotkey_registry::RebindTarget::SourceMute(
-                    sel_id.to_string(),
-                ));
-                ui.close_menu();
-            }
-            if !mute_str.is_empty()
-                && IconButton::new(IconKind::X)
-                    .ghost(true)
-                    .size(vec2(18.0, 18.0))
-                    .tooltip("Clear shortcut")
-                    .show(ui)
-                    .clicked()
-            {
-                self.project
-                    .settings
-                    .hotkeys
-                    .registry
-                    .source_hotkeys
-                    .entry(sel_id.to_string())
-                    .or_default()
-                    .mute = None;
-            }
-        });
-
-        // Push-to-mute
-        let ptm_str = src_hk.push_to_mute.unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.label("Push-to-Mute:");
-            let btn_text = if ptm_str.is_empty() {
-                egui::RichText::new("None").color(TEXT_MUTED)
-            } else {
-                egui::RichText::new(&ptm_str).strong()
-            };
-            if ui.button(btn_text).clicked() {
-                *self.rebinding_target = Some(
-                    crate::hotkey_registry::RebindTarget::SourcePushToMute(sel_id.to_string()),
-                );
-                ui.close_menu();
-            }
-            if !ptm_str.is_empty()
-                && IconButton::new(IconKind::X)
-                    .ghost(true)
-                    .size(vec2(18.0, 18.0))
-                    .tooltip("Clear shortcut")
-                    .show(ui)
-                    .clicked()
-            {
-                self.project
-                    .settings
-                    .hotkeys
-                    .registry
-                    .source_hotkeys
-                    .entry(sel_id.to_string())
-                    .or_default()
-                    .push_to_mute = None;
-            }
-        });
-
-        // Push-to-talk
-        let ptt_str = src_hk.push_to_talk.unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.label("Push-to-Talk:");
-            let btn_text = if ptt_str.is_empty() {
-                egui::RichText::new("None").color(TEXT_MUTED)
-            } else {
-                egui::RichText::new(&ptt_str).strong()
-            };
-            if ui.button(btn_text).clicked() {
-                *self.rebinding_target = Some(
-                    crate::hotkey_registry::RebindTarget::SourcePushToTalk(sel_id.to_string()),
-                );
-                ui.close_menu();
-            }
-            if !ptt_str.is_empty()
-                && IconButton::new(IconKind::X)
-                    .ghost(true)
-                    .size(vec2(18.0, 18.0))
-                    .tooltip("Clear shortcut")
-                    .show(ui)
-                    .clicked()
-            {
-                self.project
-                    .settings
-                    .hotkeys
-                    .registry
-                    .source_hotkeys
-                    .entry(sel_id.to_string())
-                    .or_default()
-                    .push_to_talk = None;
-            }
-        });
-
-        // Show/Hide
-        let sh_str = src_hk.show_hide.unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.label("Show/Hide Toggle:");
-            let btn_text = if sh_str.is_empty() {
-                egui::RichText::new("None").color(TEXT_MUTED)
-            } else {
-                egui::RichText::new(&sh_str).strong()
-            };
-            if ui.button(btn_text).clicked() {
-                *self.rebinding_target = Some(
-                    crate::hotkey_registry::RebindTarget::SourceShowHide(sel_id.to_string()),
-                );
-                ui.close_menu();
-            }
-            if !sh_str.is_empty()
-                && IconButton::new(IconKind::X)
-                    .ghost(true)
-                    .size(vec2(18.0, 18.0))
-                    .tooltip("Clear shortcut")
-                    .show(ui)
-                    .clicked()
-            {
-                self.project
-                    .settings
-                    .hotkeys
-                    .registry
-                    .source_hotkeys
-                    .entry(sel_id.to_string())
-                    .or_default()
-                    .show_hide = None;
-            }
-        });
     }
 
     /// Renders context menu on empty canvas or empty list space.
     pub fn render_empty_context_menu_items(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(260.0);
         ui.label(egui::RichText::new("Canvas").strong());
         ui.separator();
 
@@ -1152,7 +1006,7 @@ impl<'a> StudioTabViewer<'a> {
         if ui
             .add_enabled(
                 can_paste,
-                egui::Button::new("Paste (Reference)\tCtrl+Shift+V"),
+                egui::Button::new("Paste (Reference)").shortcut_text("Ctrl+Shift+V"),
             )
             .clicked()
         {
@@ -1160,7 +1014,7 @@ impl<'a> StudioTabViewer<'a> {
             ui.close_menu();
         }
         if ui
-            .add_enabled(can_paste, egui::Button::new("Paste (Duplicate)\tCtrl+V"))
+            .add_enabled(can_paste, egui::Button::new("Paste (Duplicate)").shortcut_text("Ctrl+V"))
             .clicked()
         {
             *self.trigger_paste_duplicate = true;
@@ -1294,8 +1148,6 @@ impl<'a> StudioTabViewer<'a> {
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut scene_clicked: Option<(String, Vec<crate::project::SourceDefinition>)> = None;
             let mut scene_double_clicked: Option<String> = None;
-            let mut clear_scene_switch_to: Option<String> = None;
-            let mut clear_scene_switch_back: Option<String> = None;
 
             if self.project.scenes.is_empty() {
                 ui.vertical_centered(|ui| {
@@ -1425,15 +1277,6 @@ impl<'a> StudioTabViewer<'a> {
 
                     let scene_id = scene.id.clone();
                     let scene_name = scene.name.clone();
-                    let sc_hk = self
-                        .project
-                        .settings
-                        .hotkeys
-                        .registry
-                        .scene_hotkeys
-                        .get(&scene_id)
-                        .cloned()
-                        .unwrap_or_default();
 
                     response.context_menu(|ui| {
                         if ui.button("Switch to Scene").clicked() {
@@ -1445,64 +1288,6 @@ impl<'a> StudioTabViewer<'a> {
                             *self.rename_scene_buffer = scene_name.clone();
                             ui.close_menu();
                         }
-                        ui.separator();
-                        ui.label(egui::RichText::new("Scene Hotkeys (OBS Parity)").strong());
-
-                        // Switch To
-                        let switch_to_str = sc_hk.switch_to.unwrap_or_default();
-                        ui.horizontal(|ui| {
-                            ui.label("Switch To:");
-                            let btn_text = if switch_to_str.is_empty() {
-                                egui::RichText::new("None").color(TEXT_MUTED)
-                            } else {
-                                egui::RichText::new(&switch_to_str).color(TEXT)
-                            };
-                            if ui.button(btn_text).clicked() {
-                                *self.rebinding_target =
-                                    Some(crate::hotkey_registry::RebindTarget::SceneSwitch(
-                                        scene_id.clone(),
-                                    ));
-                                ui.close_menu();
-                            }
-                            if !switch_to_str.is_empty()
-                                && IconButton::new(IconKind::X)
-                                    .ghost(true)
-                                    .size(vec2(18.0, 18.0))
-                                    .tooltip("Clear shortcut")
-                                    .show(ui)
-                                    .clicked()
-                            {
-                                clear_scene_switch_to = Some(scene_id.clone());
-                            }
-                        });
-
-                        // Switch Back
-                        let switch_back_str = sc_hk.switch_back.unwrap_or_default();
-                        ui.horizontal(|ui| {
-                            ui.label("Switch Back:");
-                            let btn_text = if switch_back_str.is_empty() {
-                                egui::RichText::new("None").color(TEXT_MUTED)
-                            } else {
-                                egui::RichText::new(&switch_back_str).color(TEXT)
-                            };
-                            if ui.button(btn_text).clicked() {
-                                *self.rebinding_target =
-                                    Some(crate::hotkey_registry::RebindTarget::SceneSwitchBack(
-                                        scene_id.clone(),
-                                    ));
-                                ui.close_menu();
-                            }
-                            if !switch_back_str.is_empty()
-                                && IconButton::new(IconKind::X)
-                                    .ghost(true)
-                                    .size(vec2(18.0, 18.0))
-                                    .tooltip("Clear shortcut")
-                                    .show(ui)
-                                    .clicked()
-                            {
-                                clear_scene_switch_back = Some(scene_id.clone());
-                            }
-                        });
                     });
                 }
             }
@@ -1515,26 +1300,6 @@ impl<'a> StudioTabViewer<'a> {
             }
             if let Some(sc_id) = scene_double_clicked {
                 *self.trigger_switch_scene_direct = Some(sc_id);
-            }
-            if let Some(sc_id) = clear_scene_switch_to {
-                self.project
-                    .settings
-                    .hotkeys
-                    .registry
-                    .scene_hotkeys
-                    .entry(sc_id)
-                    .or_default()
-                    .switch_to = None;
-            }
-            if let Some(sc_id) = clear_scene_switch_back {
-                self.project
-                    .settings
-                    .hotkeys
-                    .registry
-                    .scene_hotkeys
-                    .entry(sc_id)
-                    .or_default()
-                    .switch_back = None;
             }
         });
     }
