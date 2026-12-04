@@ -133,6 +133,8 @@ pub enum ResolvedContent {
     },
     /// Geometric shape.
     Shape(ResolvedShape),
+    /// Shape contents drawn through the vector rasterizer.
+    Vector(crate::vector::ResolvedVector),
     /// Group of child layers.
     Group {
         /// Identifiers of child layers.

@@ -8,6 +8,7 @@
 pub mod eval;
 pub mod model;
 pub mod render;
+pub mod vector;
 
 // Re-exports
 pub use eval::{
@@ -24,6 +25,9 @@ pub use model::{
 pub use render::{
     CompositorPipeline, GltfModel, GpuContext, GpuMesh, LayerUniforms, Model3DPipeline,
     ModelUniforms, ModelVertex, PooledTexture, RasterCache, TexturePool, ZenoRenderer,
+};
+pub use vector::{
+    BezierPath, FillRule, LineCap, LineJoin, ResolvedVector, ShapeItem, ShapeTransform, VectorContent,
 };
 pub use zeno_core::BlendingMethod;
 

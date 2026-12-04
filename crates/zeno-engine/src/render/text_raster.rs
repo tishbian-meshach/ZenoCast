@@ -19,6 +19,9 @@ pub struct CachedRasterTexture {
 /// Cache of pre-rasterized text and vector assets keyed by content hash.
 pub struct RasterCache {
     cache: HashMap<u64, CachedRasterTexture>,
+    /// Frame each entry was last used in, for eviction.
+    seen: HashMap<u64, u64>,
+    frame: u64,
 }
 
 impl Default for RasterCache {
@@ -32,6 +35,8 @@ impl RasterCache {
     pub fn new() -> Self {
         Self {
             cache: HashMap::new(),
+            seen: HashMap::new(),
+            frame: 0,
         }
     }
 
@@ -59,6 +64,16 @@ impl RasterCache {
         hasher.finish()
     }
 
+    /// Ends a frame: drops text not drawn for a few seconds (typing or animated text would
+    /// otherwise keep one texture per state forever).
+    pub fn end_frame(&mut self) {
+        self.frame += 1;
+        let oldest = self.frame.saturating_sub(240);
+        self.seen.retain(|_, f| *f >= oldest);
+        let seen = &self.seen;
+        self.cache.retain(|k, _| seen.contains_key(k));
+    }
+
     /// Retrieve previously cached rasterized texture by its content hash.
     pub fn get_by_hash(&self, key: u64) -> Option<&CachedRasterTexture> {
         self.cache.get(&key)
@@ -72,7 +87,7 @@ impl RasterCache {
         content: &TextContent,
     ) -> &CachedRasterTexture {
         let key = Self::hash_text(content);
-
+        self.seen.insert(key, self.frame);
         self.cache
             .entry(key)
             .or_insert_with(|| rasterize_text_to_texture(device, queue, content))

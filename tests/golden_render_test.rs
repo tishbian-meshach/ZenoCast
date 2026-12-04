@@ -455,3 +455,81 @@ fn test_solid_fill_colors_render_as_authored() {
         }
     }
 }
+
+/// Ellipses, strokes and shape-layer contents go through the vector rasterizer: an ellipse is
+/// round (it used to be drawn as its bounding rectangle).
+#[test]
+fn test_ellipse_renders_round_and_shape_layer_contents_draw() {
+    use zeno_engine::{ShapeItem, VectorContent};
+    let gpu = GpuContext::init_headless()
+        .block_on()
+        .expect("GPU context initialization for headless rendering");
+    let mut renderer =
+        ZenoRenderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+
+    let mut comp = Composition::new(200, 100, 30.0, 1.0);
+    let mut ellipse = Layer::new(
+        LayerId::new(),
+        "Ellipse",
+        LayerContent::Shape(ShapeContent {
+            geometry: ShapeGeometry::Ellipse {
+                radius: Property::constant(Vec2::new(40.0, 40.0)),
+            },
+            fill: Some(Fill::Solid(Property::constant(Color::from_hex("#FF0000FF").unwrap()))),
+            stroke: None,
+        }),
+    );
+    ellipse.transform.position = Property::constant(Vec3::new(10.0, 10.0, 0.0));
+    comp.layers.push(ellipse);
+
+    // An AE-style shape layer: a rectangle centred on the layer origin, filled green.
+    let mut shape = Layer::new(
+        LayerId::new(),
+        "Shape Layer 1",
+        LayerContent::Vector(VectorContent {
+            items: vec![
+                ShapeItem::Rect {
+                    size: Property::constant(Vec2::new(40.0, 40.0)),
+                    position: Property::constant(Vec2::ZERO),
+                    roundness: Property::constant(0.0),
+                },
+                ShapeItem::Fill {
+                    color: Property::constant(Color::from_hex("#00FF00FF").unwrap()),
+                    opacity: Property::constant(100.0),
+                    rule: Default::default(),
+                },
+            ],
+        }),
+    );
+    shape.transform.position = Property::constant(Vec3::new(150.0, 50.0, 0.0));
+    comp.layers.push(shape);
+
+    let img = renderer.render_to_image(&gpu.device, &gpu.queue, &comp, 0.0, 200, 100);
+    let red = |x: u32, y: u32| img.get_pixel(x, y)[0];
+    assert!(red(50, 50) > 240, "ellipse centre is filled");
+    assert!(red(13, 13) < 20, "the corner of the ellipse's box stays empty");
+    let g = img.get_pixel(150, 50);
+    assert!(g[1] > 240 && g[0] < 20, "shape layer rectangle is drawn at its position: {g:?}");
+    assert!(img.get_pixel(175, 50)[1] < 20, "and only 40 px wide");
+}
+
+/// A hidden parent still moves its children, and `ignore_parent_opacity` keeps a child's own
+/// opacity (After Effects parenting).
+#[test]
+fn test_hidden_parent_drives_children() {
+    let mut comp = Composition::new(100, 100, 30.0, 1.0);
+    let mut parent = Layer::new(LayerId::new(), "Null", LayerContent::Null);
+    parent.visible = false;
+    parent.transform.position = Property::constant(Vec3::new(30.0, 0.0, 0.0));
+    parent.transform.opacity_percent = Property::constant(50.0);
+    let mut child = Layer::new(LayerId::new(), "Child", LayerContent::Null);
+    child.parent = Some(parent.id);
+    child.ignore_parent_opacity = true;
+    let child_id = child.id;
+    comp.layers.push(parent);
+    comp.layers.push(child);
+    let frame = zeno_engine::evaluate_at(&comp, 0.0);
+    let c = frame.layers.iter().find(|l| l.id == child_id).unwrap();
+    assert_eq!(c.world_matrix.w_axis.x, 30.0);
+    assert_eq!(c.net_opacity, 1.0);
+}

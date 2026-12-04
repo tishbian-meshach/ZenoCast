@@ -30,6 +30,25 @@ enum RenderCommand {
     },
 }
 
+/// A rasterized vector layer on the GPU.
+pub struct VectorTexture {
+    _texture: wgpu::Texture,
+    view: TextureView,
+    /// Layer-space rectangle the texture covers.
+    origin: zeno_core::Vec2,
+    size: zeno_core::Vec2,
+    last_used: u64,
+}
+
+/// Raster scale for a layer drawn with `world`: screen pixels per layer unit, rounded up to a
+/// step of 25 % so small scale changes reuse the cached raster.
+fn raster_scale(world: &Mat4) -> f32 {
+    let sx = world.x_axis.truncate().length();
+    let sy = world.y_axis.truncate().length();
+    let s = sx.max(sy).clamp(0.05, 8.0);
+    1.25f32.powf(s.log(1.25).ceil())
+}
+
 /// Headless and on-screen compositor rendering engine.
 pub struct ZenoRenderer {
     /// GPU shader pipeline and mesh buffers.
@@ -46,6 +65,9 @@ pub struct ZenoRenderer {
     pub model_cache: HashMap<AssetId, Arc<GpuMesh>>,
     /// Target surface format.
     pub target_format: TextureFormat,
+    /// Rasterized shape layers keyed by content and raster scale.
+    vector_cache: HashMap<u64, VectorTexture>,
+    frame_counter: u64,
 }
 
 impl ZenoRenderer {
@@ -65,6 +87,8 @@ impl ZenoRenderer {
             image_cache: HashMap::new(),
             model_cache: HashMap::new(),
             target_format,
+            vector_cache: HashMap::new(),
+            frame_counter: 0,
         }
     }
 
@@ -158,17 +182,49 @@ impl ZenoRenderer {
 
         self.pipeline.update_global_matrix(queue, view_proj);
 
-        // 2. Pre-rasterize text layers into cache before opening render pass
+        // 2. Pre-rasterize text and vector layers into caches before opening the render pass
+        self.frame_counter += 1;
+        let mut vector_keys: Vec<Option<u64>> = Vec::with_capacity(frame.layers.len());
         for resolved in &frame.layers {
             if let LayerContent::Text(text) = &resolved.layer.content {
                 self.raster_cache.get_or_rasterize_text(device, queue, text);
             }
+            vector_keys.push(match &resolved.content {
+                ResolvedContent::Vector(v) if v.bounds.is_some() => {
+                    let scale = raster_scale(&resolved.world_matrix);
+                    let key = v.key() ^ (scale.to_bits() as u64).rotate_left(29);
+                    if !self.vector_cache.contains_key(&key) {
+                        if let Some(r) = crate::vector::rasterize(v, scale, 4096) {
+                            let tex = upload_rgba(device, queue, "VectorLayerTexture", r.width, r.height, &r.rgba);
+                            let view = tex.create_view(&TextureViewDescriptor::default());
+                            self.vector_cache.insert(
+                                key,
+                                VectorTexture {
+                                    _texture: tex,
+                                    view,
+                                    origin: r.origin,
+                                    size: r.size,
+                                    last_used: 0,
+                                },
+                            );
+                        }
+                    }
+                    if let Some(e) = self.vector_cache.get_mut(&key) {
+                        e.last_used = self.frame_counter;
+                    }
+                    Some(key)
+                }
+                _ => None,
+            });
         }
+        self.raster_cache.end_frame();
+        let oldest = self.frame_counter.saturating_sub(240);
+        self.vector_cache.retain(|_, e| e.last_used >= oldest);
 
         // 3. Build per-layer draw commands
         let mut draw_commands = Vec::new();
 
-        for resolved in &frame.layers {
+        for (layer_index, resolved) in frame.layers.iter().enumerate() {
             let opacity = resolved.net_opacity;
             if opacity <= 0.001 {
                 continue;
@@ -182,6 +238,34 @@ impl ZenoRenderer {
                 };
 
             match &resolved.content {
+                ResolvedContent::Vector(_) => {
+                    let Some(entry) = vector_keys
+                        .get(layer_index)
+                        .copied()
+                        .flatten()
+                        .and_then(|k| self.vector_cache.get(&k))
+                    else {
+                        continue;
+                    };
+                    let final_world = resolved.world_matrix
+                        * Mat4::from_translation(Vec3::new(entry.origin.x, entry.origin.y, 0.0))
+                        * Mat4::from_scale(Vec3::new(entry.size.x, entry.size.y, 1.0));
+                    let uniforms = LayerUniforms {
+                        world: final_world.to_cols_array_2d(),
+                        color: [1.0, 1.0, 1.0, 1.0],
+                        params: [1.0, opacity, 0.0, blending_method_val],
+                        gradient_start: [0.0, 0.0],
+                        gradient_end: [1.0, 1.0],
+                        gradient_color_end: [1.0, 1.0, 1.0, 1.0],
+                    };
+                    let (_buf, layer_bind_group) = self.pipeline.create_layer_bind_group(device, &uniforms);
+                    let tex_bind_group = self.pipeline.create_texture_bind_group(device, &entry.view);
+                    draw_commands.push(RenderCommand::Quad {
+                        layer_bind_group,
+                        tex_bind_group: Some(tex_bind_group),
+                        blend_mode: resolved.blend_mode,
+                    });
+                }
                 ResolvedContent::Shape(shape) => {
                     let (width, height) = match &shape.geometry {
                         ResolvedShapeGeometry::Rectangle { size } => (size.x, size.y),
@@ -617,4 +701,39 @@ impl ZenoRenderer {
         let frame = evaluate_at(composition, time_seconds);
         self.render_frame_to_image(device, queue, &frame, width, height)
     }
+}
+
+/// Uploads straight RGBA8 sRGB pixels into a sampled texture.
+fn upload_rgba(device: &Device, queue: &Queue, label: &str, width: u32, height: u32, rgba: &[u8]) -> wgpu::Texture {
+    let size = Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8UnormSrgb,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: Origin3d::ZERO,
+            aspect: TextureAspect::All,
+        },
+        rgba,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * width),
+            rows_per_image: Some(height),
+        },
+        size,
+    );
+    texture
 }

@@ -167,10 +167,12 @@ pub fn evaluate(
         .filter(|l| l.is_active_at(time_seconds))
         .collect();
 
-    let mut layer_map: HashMap<LayerId, &Layer> = HashMap::with_capacity(active_layers.len());
+    // Every layer drives its children, even when hidden or outside its own time range (an
+    // invisible null still moves what is parented to it).
+    let layer_map: HashMap<LayerId, &Layer> =
+        composition.layers.iter().map(|l| (l.id, l)).collect();
     let mut active_camera = None;
     for layer in &active_layers {
-        layer_map.insert(layer.id, layer);
         if active_camera.is_none() {
             if let LayerContent::Camera(ref cam_settings) = layer.content {
                 active_camera = Some(cam_settings.clone());
@@ -201,7 +203,7 @@ pub fn evaluate(
         HashMap::with_capacity(active_layers.len());
     let mut evaluated_layers: HashMap<LayerId, Layer> = HashMap::with_capacity(active_layers.len());
 
-    for layer in &active_layers {
+    for layer in &composition.layers {
         let pos = resolve_vec3(&layer.transform.position, data_snapshot, time_seconds);
         let anchor = resolve_vec3(&layer.transform.anchor_point, data_snapshot, time_seconds);
         let scale = resolve_vec3(&layer.transform.scale_percent, data_snapshot, time_seconds);
@@ -220,10 +222,21 @@ pub fn evaluate(
         let local_mat = Transform3D::compute_matrix(pos, anchor, scale, rot);
         local_matrices.insert(layer.id, local_mat);
         local_opacities.insert(layer.id, opacity);
+        if !layer.is_active_at(time_seconds) {
+            continue;
+        }
 
         // Resolve layer content
         let (resolved_content, evaluated_content) = match &layer.content {
             LayerContent::Null => (ResolvedContent::Null, LayerContent::Null),
+            LayerContent::Vector(v) => (
+                ResolvedContent::Vector(crate::vector::resolve_vector(v, time_seconds)),
+                layer.content.clone(),
+            ),
+            LayerContent::Shape(shape) if !crate::vector::is_plain_rect(shape) => (
+                ResolvedContent::Vector(crate::vector::resolve_simple_shape(shape, time_seconds)),
+                layer.content.clone(),
+            ),
             LayerContent::Shape(shape) => {
                 let (resolved_geom, eval_geom) = match &shape.geometry {
                     ShapeGeometry::Rectangle { size } => {
@@ -535,7 +548,8 @@ pub fn evaluate(
         };
 
         let world_mat = parent_mat * local_mat;
-        let net_op = parent_op * local_op;
+        let own_opacity = layer_map.get(&id).is_some_and(|l| l.ignore_parent_opacity);
+        let net_op = if own_opacity { local_op } else { parent_op * local_op };
 
         world_matrices.insert(id, world_mat);
         net_opacities.insert(id, net_op);

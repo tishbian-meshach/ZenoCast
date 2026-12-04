@@ -9,6 +9,8 @@ description = "Asset and project importers (PSD, Lottie) for Zenocast."
 [dependencies]
 zeno-core = { path = "../zeno-core" }
 zeno-engine = { path = "../zeno-engine" }
+craft-aep = { workspace = true }
+craft-psd = { workspace = true }
 image = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

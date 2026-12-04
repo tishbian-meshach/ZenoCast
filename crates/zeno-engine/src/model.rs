@@ -619,6 +619,8 @@ pub enum LayerContent {
     },
     /// Vector shape geometry (rectangle, ellipse, path).
     Shape(ShapeContent),
+    /// After Effects-style shape contents: groups, paths, fills, strokes, gradients, trims.
+    Vector(crate::vector::VectorContent),
     /// Group containing nested child layers.
     Group {
         /// Ordered child layer identifiers.
@@ -679,6 +681,10 @@ pub struct Layer {
     /// Locked layers cannot be selected or edited on the canvas.
     #[serde(default)]
     pub locked: bool,
+    /// Keep this layer's own opacity instead of multiplying it by its parent's (After Effects
+    /// parenting never passes opacity on).
+    #[serde(default)]
+    pub ignore_parent_opacity: bool,
 }
 
 impl Layer {
@@ -700,6 +706,7 @@ impl Layer {
             content,
             label: 0,
             locked: false,
+            ignore_parent_opacity: false,
         }
     }
 

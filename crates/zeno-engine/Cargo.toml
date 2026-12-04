@@ -18,6 +18,8 @@ bytemuck = { workspace = true }
 image = { workspace = true }
 uuid = { workspace = true }
 ab_glyph = "0.2"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+svgtypes = "0.13"
 
 [dev-dependencies]
 pollster = { workspace = true }

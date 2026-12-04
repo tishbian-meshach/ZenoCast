@@ -19,6 +19,8 @@ members = [
     "crates/zeno-app",
     "crates/zeno-cli",
 ]
+# Third-party crates copied from upstream (see vendor/README.md); built as dependencies only.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -27,6 +29,8 @@ authors = ["Zenocast Team"]
 license = "Proprietary"
 
 [workspace.dependencies]
+craft-aep = { path = "vendor/craft-aep" }
+craft-psd = { path = "vendor/craft-psd" }
 zeno-core = { path = "crates/zeno-core" }
 zeno-engine = { path = "crates/zeno-engine" }
 zeno-format = { path = "crates/zeno-format" }

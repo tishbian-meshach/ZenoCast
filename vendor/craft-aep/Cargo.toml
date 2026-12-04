@@ -1,0 +1,11 @@
+[package]
+name = "craft-aep"
+description = "After Effects .aep/.aepx container: lossless chunk tree with a typed, read-only view (vendored from storytold/craft-libs)"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
