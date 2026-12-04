@@ -2970,6 +2970,7 @@ impl ZenocastApp {
                 || self.source_dialog.is_open()
                 || self.filter_dialog.is_open()
                 || self.chrome.confirm.is_some()
+                || self.data_panel_state.deck.editor.is_some()
                 || self.wizard.is_open;
             if modal_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.dispatch_action(ActionId::DialogCancel);
@@ -3111,6 +3112,7 @@ impl ZenocastApp {
         }
         self.poll_file_picks();
         self.poll_data_feed();
+        self.tick_deck_timers(ctx);
         self.handle_close_request(ctx);
         self.draw_top_bar(ctx);
         self.draw_status_bar(ctx);

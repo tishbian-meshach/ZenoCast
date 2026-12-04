@@ -197,6 +197,10 @@ pub struct Project {
     /// Spreadsheet (CSV / XLSX) that feeds live data: column A key, column B value.
     #[serde(default)]
     pub data_feed: Option<String>,
+    /// Operator controls of the Control Room. Shows saved before the deck existed get the
+    /// scoreboard they used to have.
+    #[serde(default = "crate::control_deck::scoreboard_preset")]
+    pub deck: Vec<crate::control_deck::DeckControl>,
     #[serde(skip, default)]
     pub preview_working_sources: Option<(String, Vec<SourceDefinition>)>,
 }
@@ -429,6 +433,7 @@ impl Default for Project {
                 .as_secs(),
             live_data: Default::default(),
             data_feed: None,
+            deck: crate::control_deck::scoreboard_preset(),
             preview_working_sources: None,
         }
     }

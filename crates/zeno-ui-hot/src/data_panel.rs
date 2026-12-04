@@ -1,9 +1,10 @@
 //! Control Room: a production desk for live shows.
 //!
-//! One-click scene tiles (wired to the real project scenes and transitions), on-air controls,
-//! a match scoreboard, output status, and an editor for the live data store that text
-//! sources and the remote control API read from. Text sources containing
-//! `{match.team1.score}` style placeholders update on air as soon as a value changes here.
+//! A live Program monitor, one-click scene tiles (wired to the real project scenes and
+//! transitions), the operator's own control deck (see `control_deck`), graphics cues, output
+//! status, and an editor for the live data store that text sources and the remote control API
+//! read from. Text sources containing `{match.team1.score}` style placeholders update on air
+//! as soon as a value changes here.
 
 use egui::{vec2, Align, Align2, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui};
 
@@ -28,14 +29,9 @@ pub struct DataPanelState {
     pub edits: std::collections::HashMap<String, String>,
     /// Spreadsheet feed runtime state.
     pub feed: crate::data_feed::FeedState,
+    /// Control deck runtime state.
+    pub deck: crate::control_deck::DeckState,
 }
-
-/// Data keys used by the scoreboard.
-pub const TEAM1_NAME: &str = "match.team1.name";
-pub const TEAM2_NAME: &str = "match.team2.name";
-pub const TEAM1_SCORE: &str = "match.team1.score";
-pub const TEAM2_SCORE: &str = "match.team2.score";
-pub const MATCH_TITLE: &str = "match.title";
 
 const GAP: f32 = 12.0;
 
@@ -100,11 +96,23 @@ impl ZenocastApp {
                                 |ui| {
                                     ui.set_width(main_w);
                                     self.control_room_header(ui);
-                                    ui.add_space(22.0);
-                                    self.control_room_scenes(ui, main_w);
-                                    ui.add_space(22.0);
-                                    self.control_room_scoreboard(ui, main_w);
-                                    ui.add_space(22.0);
+                                    ui.add_space(20.0);
+                                    let mon_w = (main_w * 0.42).clamp(280.0, 560.0);
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 20.0;
+                                        ui.vertical(|ui| {
+                                            ui.set_width(mon_w);
+                                            self.control_room_program(ui, mon_w);
+                                        });
+                                        let rest = main_w - mon_w - 20.0;
+                                        ui.vertical(|ui| {
+                                            ui.set_width(rest);
+                                            self.control_room_scenes(ui, rest);
+                                        });
+                                    });
+                                    ui.add_space(20.0);
+                                    self.control_room_deck(ui, main_w);
+                                    ui.add_space(10.0);
                                     self.control_room_graphics(ui);
                                 },
                             );
@@ -182,6 +190,46 @@ impl ZenocastApp {
         });
     }
 
+    /// What is on air right now.
+    fn control_room_program(&mut self, ui: &mut Ui, width: f32) {
+        let live = self.is_streaming || self.is_recording;
+        heading(ui, "Program", |ui| {
+            if live {
+                theme::badge(ui, "ON AIR", TEXT, RED_LIVE);
+            }
+        });
+        let v = &self.project.settings.video;
+        let aspect = (v.base_height.max(1) as f32) / (v.base_width.max(1) as f32);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, width * aspect), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(8), theme::MONITOR_BG);
+        match self.program_texture_id {
+            Some(tex) => {
+                p.image(
+                    tex,
+                    rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    theme::TINT_NONE,
+                );
+            }
+            None => {
+                p.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    self.program_scene_name(),
+                    strong(15.0),
+                    TEXT_MUTED,
+                );
+            }
+        }
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(if live { 2.0_f32 } else { 1.0 }, if live { RED_LIVE } else { BORDER }),
+            egui::StrokeKind::Outside,
+        );
+    }
+
     fn control_room_scenes(&mut self, ui: &mut Ui, width: f32) {
         let hint = if self.studio_mode {
             format!(
@@ -195,10 +243,9 @@ impl ZenocastApp {
             ui.label(RichText::new(hint).size(11.5).color(TEXT_FAINT));
         });
 
-        let cols = (((width + GAP) / (220.0 + GAP)).floor().clamp(1.0, 6.0) as usize)
-            .min(self.project.scenes.len().max(1));
+        let cols = ((width + GAP) / (190.0 + GAP)).floor().clamp(1.0, 6.0) as usize;
         let tile_w = (width - GAP * (cols as f32 - 1.0)) / cols as f32;
-        let tile_h = 104.0;
+        let tile_h = 84.0;
         let scenes: Vec<(usize, String, String, usize)> = self
             .project
             .scenes
@@ -295,175 +342,6 @@ impl ZenocastApp {
         if let Some(id) = take {
             self.take_scene_live(&id);
         }
-    }
-
-    fn control_room_scoreboard(&mut self, ui: &mut Ui, width: f32) {
-        let mut reset = false;
-        let mut swap = false;
-        let mut sample = false;
-        heading(ui, "Match", |ui| {
-            if Button::new("Load sample")
-                .ghost()
-                .height(26.0)
-                .show(ui)
-                .clicked()
-            {
-                sample = true;
-            }
-            if IconButton::new(IconKind::RotateCcw)
-                .ghost(true)
-                .tooltip("Reset scores to 0")
-                .show(ui)
-                .clicked()
-            {
-                reset = true;
-            }
-            if IconButton::new(IconKind::Swap)
-                .ghost(true)
-                .tooltip("Swap sides")
-                .show(ui)
-                .clicked()
-            {
-                swap = true;
-            }
-            info_hint(
-                ui,
-                "Show these on air with placeholders in any Text source, e.g. \
-                 {match.team1.name} {match.team1.score} : {match.team2.score} {match.team2.name}",
-            );
-        });
-
-        panel().show(ui, |ui| {
-            let inner = width - 32.0;
-            ui.set_width(inner);
-            ui.vertical_centered(|ui| {
-                let mut title = self
-                    .data_store
-                    .get(MATCH_TITLE)
-                    .map(|v| v.to_display_string())
-                    .unwrap_or_default();
-                if ui
-                    .add(
-                        text_field(&mut title, (inner * 0.55).min(520.0))
-                            .hint_text("Match title")
-                            .horizontal_align(Align::Center),
-                    )
-                    .changed()
-                {
-                    self.data_store.set(MATCH_TITLE, title);
-                }
-            });
-            ui.add_space(18.0);
-
-            let center_w = 48.0;
-            let team_w = (inner - center_w) / 2.0;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                self.team_column(ui, team_w, TEAM1_NAME, TEAM1_SCORE, "Home");
-                ui.allocate_ui_with_layout(
-                    vec2(center_w, 120.0),
-                    Layout::top_down(Align::Center),
-                    |ui| {
-                        ui.add_space(58.0);
-                        ui.label(RichText::new(":").font(strong(40.0)).color(TEXT_FAINT));
-                    },
-                );
-                self.team_column(ui, team_w, TEAM2_NAME, TEAM2_SCORE, "Away");
-            });
-        });
-
-        if reset {
-            self.data_store.set(TEAM1_SCORE, 0_i64);
-            self.data_store.set(TEAM2_SCORE, 0_i64);
-        }
-        if swap {
-            for (a, b) in [(TEAM1_NAME, TEAM2_NAME), (TEAM1_SCORE, TEAM2_SCORE)] {
-                let (va, vb) = (self.data_store.get(a), self.data_store.get(b));
-                if let Some(v) = vb {
-                    self.data_store.set(a, v);
-                }
-                if let Some(v) = va {
-                    self.data_store.set(b, v);
-                }
-            }
-        }
-        if sample {
-            let roster = zeno_data::RosterManager::new();
-            roster.sync_to_data_store(&roster.default_match(), &self.data_store);
-            self.toasts.info("Sample match loaded into live data");
-        }
-    }
-
-    fn team_column(
-        &mut self,
-        ui: &mut Ui,
-        w: f32,
-        name_key: &str,
-        score_key: &str,
-        fallback: &str,
-    ) {
-        ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Center), |ui| {
-            ui.set_width(w);
-            let mut name = self
-                .data_store
-                .get(name_key)
-                .map(|v| v.to_display_string())
-                .unwrap_or_else(|| fallback.to_string());
-            if ui
-                .add(
-                    text_field(&mut name, (w - 24.0).min(360.0))
-                        .font(strong(16.0))
-                        .horizontal_align(Align::Center),
-                )
-                .changed()
-            {
-                self.data_store.set(name_key, name);
-            }
-            ui.add_space(14.0);
-            let score = self
-                .data_store
-                .get(score_key)
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            let btn = 48.0;
-            let score_w = 110.0;
-            let row_w = btn * 2.0 + score_w + 24.0;
-            ui.allocate_ui_with_layout(
-                vec2(row_w, btn),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    if IconButton::new(IconKind::Minus)
-                        .size(vec2(btn, btn))
-                        .icon_size(vec2(20.0, 20.0))
-                        .enabled(score > 0)
-                        .tooltip("−1")
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.data_store.set(score_key, (score - 1).max(0));
-                    }
-                    ui.add_sized(
-                        vec2(score_w, btn),
-                        egui::Label::new(
-                            RichText::new(score.to_string())
-                                .font(strong(48.0))
-                                .color(TEXT),
-                        ),
-                    );
-                    if IconButton::new(IconKind::Plus)
-                        .size(vec2(btn, btn))
-                        .icon_size(vec2(20.0, 20.0))
-                        .color(ACCENT)
-                        .tooltip("+1")
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.data_store.set(score_key, score + 1);
-                    }
-                },
-            );
-        });
     }
 
     fn control_room_output(&mut self, ui: &mut Ui) {

@@ -7,6 +7,7 @@ pub mod app;
 pub mod audio;
 pub mod button;
 pub mod chrome;
+pub mod control_deck;
 pub mod controls;
 pub mod inline_text;
 pub mod data_feed;
