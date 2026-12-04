@@ -533,3 +533,25 @@ fn test_hidden_parent_drives_children() {
     assert_eq!(c.world_matrix.w_axis.x, 30.0);
     assert_eq!(c.net_opacity, 1.0);
 }
+
+/// A flattened precomp: the precomp's null passes its opacity to everything inside it, also to
+/// a layer parented (After Effects style, ignoring its parent's own opacity) inside the precomp.
+#[test]
+fn test_precomp_opacity_reaches_parented_layers() {
+    let mut comp = Composition::new(100, 100, 30.0, 1.0);
+    let mut precomp = Layer::new(LayerId::new(), "Precomp", LayerContent::Null);
+    precomp.transform.opacity_percent = Property::constant(50.0);
+    let mut inner_parent = Layer::new(LayerId::new(), "Inner parent", LayerContent::Null);
+    inner_parent.parent = Some(precomp.id);
+    inner_parent.transform.opacity_percent = Property::constant(20.0);
+    let mut inner_child = Layer::new(LayerId::new(), "Inner child", LayerContent::Null);
+    inner_child.parent = Some(inner_parent.id);
+    inner_child.ignore_parent_opacity = true;
+    inner_child.transform.opacity_percent = Property::constant(80.0);
+    let (parent_id, child_id) = (inner_parent.id, inner_child.id);
+    comp.layers.extend([precomp, inner_parent, inner_child]);
+    let frame = zeno_engine::evaluate_at(&comp, 0.0);
+    let op = |id| frame.layers.iter().find(|l| l.id == id).unwrap().net_opacity;
+    assert!((op(parent_id) - 0.1).abs() < 1e-6, "50% of 20%");
+    assert!((op(child_id) - 0.4).abs() < 1e-6, "50% of 80%, without the parent's 20%");
+}

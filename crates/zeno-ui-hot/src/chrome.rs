@@ -240,7 +240,7 @@ impl ZenocastApp {
             }
         };
         let result = match ext.as_str() {
-            "psd" => zeno_import::PsdImporter::import_bytes(&bytes, path.parent()),
+            "psd" => zeno_import::PsdImporter::import(&bytes, &path.to_string_lossy()).map(|p| (p.composition, p.report)),
             "json" => match std::str::from_utf8(&bytes) {
                 Ok(text) => zeno_import::LottieImporter::import_str(text),
                 Err(_) => {

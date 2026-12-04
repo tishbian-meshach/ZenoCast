@@ -10,16 +10,24 @@
 //! github.com/forticheprod/py-aep, `docs/file_format.md`) cross-checked against aep-reader
 //! (MIT/Apache-2.0). This is an independent implementation.
 //!
-//! Not mapped (reported as warnings): shape-layer contents, footage pixels, precomps
-//! (shown as empty nulls), cameras, lights, effects, masks and expressions.
+//! Shape layers ([`shapes`]), footage images found on disk (also one layer of a Photoshop file)
+//! and precomps are read through craft-aep (MIT OR Apache-2.0, vendored). A precomp is
+//! flattened: a null carries the precomp layer's transform and opacity, the inner layers hang
+//! under it, shifted to the precomp layer's start and clipped to its in and out points.
+//!
+//! Not mapped (reported as warnings): cameras, lights, effects, masks, track mattes and
+//! expressions.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::assets::{ImportedAsset, stable_layer_id, text_origin};
+
+#[path = "aep_shapes.rs"]
+mod shapes;
 
 use zeno_core::{Color, Easing, Keyframe, LayerId, Property, Vec2, Vec3};
-use zeno_engine::{
-    Composition, Fill, Layer, LayerContent, ShapeContent, ShapeGeometry, TextAlignment,
-    TextContent,
-};
+use zeno_engine::{BlendMode, Composition, Fill, Layer, LayerContent, ShapeContent, ShapeGeometry, TextAlignment, TextContent};
 
 /// Hard limits for untrusted files.
 const MAX_FILE: usize = 512 * 1024 * 1024;
@@ -28,6 +36,8 @@ const MAX_DEPTH: usize = 64;
 /// A parsed project.
 pub struct AepProject {
     pub compositions: Vec<AepComposition>,
+    /// Footage images the compositions use (`Composition::assets` refers to them).
+    pub assets: Vec<ImportedAsset>,
     /// Things that could not be brought over, for the operator.
     pub warnings: Vec<String>,
 }
@@ -701,29 +711,18 @@ fn text_docs(btdk: &Chunk) -> Vec<TextDoc> {
         .collect()
 }
 
-/// Bundled face closest to a PostScript font name.
-fn family_for(ps: Option<&str>) -> String {
-    let n = ps.unwrap_or("").to_ascii_lowercase();
-    if n.contains("black") || n.contains("heavy") {
-        "Inter Display Black"
-    } else if n.contains("bold") {
-        "Inter Display Bold"
-    } else if n.contains("semibold") || n.contains("demi") {
-        "Inter SemiBold"
-    } else if n.contains("medium") {
-        "Inter Medium"
-    } else {
-        "Inter"
-    }
-    .to_string()
-}
-
 // ---------------------------------------------------------------------------
 // Compositions and layers
 // ---------------------------------------------------------------------------
 
-/// Reads a whole project.
+/// Reads a whole project (footage is not looked up on disk).
 pub fn import_project(bytes: &[u8]) -> Result<AepProject, String> {
+    import_project_at(bytes, None)
+}
+
+/// Reads a whole project saved at `path`: footage is read from its recorded path, else from the
+/// project's folder; the path also seeds the layer ids, so a project read again keeps them.
+pub fn import_project_at(bytes: &[u8], path: Option<&Path>) -> Result<AepProject, String> {
     if bytes.len() > MAX_FILE {
         return Err("The file is too large".into());
     }
@@ -741,12 +740,14 @@ pub fn import_project(bytes: &[u8]) -> Result<AepProject, String> {
 
     // Pass 1: names and sizes of every item, for layer sources.
     let mut sources: HashMap<u32, Source> = HashMap::new();
+    let mut comps: HashMap<u32, &Chunk> = HashMap::new();
     for item in &items {
         let Some((ty, id)) = item_type_and_id(item) else { continue };
         let name = item.utf8().unwrap_or_default();
         match ty {
             4 => {
                 let cdta = item.child(b"cdta");
+                comps.insert(id, item);
                 sources.insert(
                     id,
                     Source {
@@ -765,61 +766,248 @@ pub fn import_project(bytes: &[u8]) -> Result<AepProject, String> {
         }
     }
 
-    let mut warnings = Vec::new();
-    let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    // The typed view of craft-aep, for shape contents and footage.
+    let craft_file = craft_aep::parse(bytes).ok();
+    let craft_project = craft_file.as_ref().and_then(craft_aep::Project::new);
+    let mut craft_layers = HashMap::new();
+    let mut footage = HashMap::new();
+    if let Some(p) = &craft_project {
+        for item in p.all_items() {
+            if let Some(c) = item.comp() {
+                for l in c.layers() {
+                    if let Some(id) = l.id() {
+                        craft_layers.insert(id, l);
+                    }
+                }
+            } else if let (Some(id), Some(f)) = (item.id(), item.footage()) {
+                footage.insert(id, f);
+            }
+        }
+    }
+
+    let mut b = Build {
+        sources: &sources,
+        comps: &comps,
+        craft: &craft_layers,
+        footage: &footage,
+        images: HashMap::new(),
+        base_dir: path.and_then(Path::parent).map(Path::to_path_buf),
+        key: path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "aep".into()),
+        counts: HashMap::new(),
+    };
     let mut compositions = Vec::new();
     for item in &items {
-        let Some((4, _)) = item_type_and_id(item) else { continue };
+        let Some((4, comp_id)) = item_type_and_id(item) else { continue };
+        let Some(mut comp) = comp_of(item) else { continue };
         let name = item.utf8().unwrap_or_else(|| "Comp".into());
-        let Some(cdta) = item.child(b"cdta") else { continue };
-        let d = cdta.data;
-        let fps = ratio(u4(d, 0x08) as f64, u4(d, 0x04)).clamp(1.0, 240.0) as f32;
-        let duration = ratio(u4(d, 0x2C) as f64, u4(d, 0x30)).clamp(0.04, 24.0 * 3600.0);
-        let width = (u2(d, 0x8C) as u32).clamp(1, 16384);
-        let height = (u2(d, 0x8E) as u32).clamp(1, 16384);
-        let mut comp = Composition::new(width, height, fps, duration);
+        let mut stack = vec![comp_id];
+        let mut layers = b.build_comp(item, &comp, 0.0, &comp_id.to_string(), 0, &mut stack);
+        // Layers are stored top first; ours are bottom-to-top.
+        layers.reverse();
+        let mut used: Vec<zeno_core::AssetId> = layers
+            .iter()
+            .filter_map(|l| match l.content {
+                LayerContent::Image { asset } => Some(asset),
+                _ => None,
+            })
+            .collect();
+        used.sort_by_key(|a| a.0);
+        used.dedup();
+        comp.assets = used
+            .iter()
+            .filter_map(|id| b.images.values().flatten().find(|a| a.id == *id).map(ImportedAsset::asset_ref))
+            .collect();
+        comp.layers = layers;
+        compositions.push(AepComposition { name, composition: comp });
+    }
 
-        // Layers are stored top (index 1) first; ours are bottom-to-top.
-        let layr: Vec<&Chunk> = item.children.iter().filter(|c| c.is_list(b"Layr")).collect();
+    let mut warnings: Vec<String> = b.counts.iter().map(|(what, n)| format!("{n} {what}")).collect();
+    warnings.sort();
+    let mut assets: Vec<ImportedAsset> = b.images.into_values().flatten().collect();
+    assets.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(AepProject { compositions, assets, warnings })
+}
+
+/// Size, rate and duration of a composition item.
+fn comp_of(item: &Chunk) -> Option<Composition> {
+    let d = item.child(b"cdta")?.data;
+    let fps = ratio(u4(d, 0x08) as f64, u4(d, 0x04)).clamp(1.0, 240.0) as f32;
+    let duration = ratio(u4(d, 0x2C) as f64, u4(d, 0x30)).clamp(0.04, 24.0 * 3600.0);
+    let width = (u2(d, 0x8C) as u32).clamp(1, 16384);
+    let height = (u2(d, 0x8E) as u32).clamp(1, 16384);
+    Some(Composition::new(width, height, fps, duration))
+}
+
+/// Precomps nested deeper are shown empty.
+const MAX_PRECOMP_DEPTH: usize = 16;
+/// Footage files larger than this are not read.
+const MAX_FOOTAGE: u64 = 512 * 1024 * 1024;
+
+struct Build<'c, 'f, 'a> {
+    sources: &'c HashMap<u32, Source>,
+    comps: &'c HashMap<u32, &'c Chunk<'c>>,
+    craft: &'c HashMap<u32, craft_aep::Layer<'f, 'a>>,
+    footage: &'c HashMap<u32, craft_aep::Footage>,
+    /// Footage item id -> its image, `None` when it could not be read.
+    images: HashMap<u32, Option<ImportedAsset>>,
+    base_dir: Option<PathBuf>,
+    key: String,
+    counts: HashMap<&'static str, usize>,
+}
+
+impl Build<'_, '_, '_> {
+    fn lose(&mut self, what: &'static str) {
+        *self.counts.entry(what).or_default() += 1;
+    }
+
+    /// The layers of a composition, top first, with precomps flattened. `offset` shifts every
+    /// time (the start of the precomp layer that shows this composition); `path` keys the ids.
+    fn build_comp(&mut self, item: &Chunk, comp: &Composition, offset: f64, path: &str, depth: usize, stack: &mut Vec<u32>) -> Vec<Layer> {
         let mut ids: HashMap<u32, LayerId> = HashMap::new();
         let mut parents: Vec<(LayerId, u32)> = Vec::new();
-        let mut layers = Vec::new();
-        for l in &layr {
-            if let Some(layer) = read_layer(l, &comp, &sources, &mut ids, &mut parents, &mut counts) {
-                layers.push(layer);
+        let mut out: Vec<Layer> = Vec::new();
+        for l in item.children.iter().filter(|c| c.is_list(b"Layr")) {
+            let Some((layer, precomp)) = read_layer(l, comp, self, offset, path, &mut ids, &mut parents) else { continue };
+            let Some((src, start, stretch, ae_id)) = precomp else {
+                out.push(layer);
+                continue;
+            };
+            let inner = self.comps.get(&src).copied();
+            let (Some(inner), Some(inner_comp)) = (inner, inner.and_then(comp_of)) else {
+                out.push(layer);
+                continue;
+            };
+            let mut layer = layer;
+            let remapped = self.craft.get(&ae_id).and_then(|l| l.time_remap()).is_some_and(|t| t.enabled);
+            if remapped {
+                self.lose("time-remapped precomps played at normal speed");
+            } else if stretch > 0.0 {
+                // A precomp layer ends with its source (After Effects clamps the out point).
+                layer.out_point_seconds = layer.out_point_seconds.min(start + inner_comp.duration_seconds * stretch).max(layer.in_point_seconds);
+            }
+            if depth >= MAX_PRECOMP_DEPTH || stack.contains(&src) {
+                self.lose("precomps nested too deep (or recursive) shown empty");
+                out.push(layer);
+                continue;
+            }
+            if (stretch - 1.0).abs() > 1e-6 {
+                self.lose("time-stretched precomps played at normal speed");
+            }
+            stack.push(src);
+            let children = self.build_comp(inner, &inner_comp, start, &format!("{path}/{ae_id}:{src}"), depth + 1, stack);
+            stack.pop();
+            let (t_in, t_out, null_id, visible) = (layer.in_point_seconds, layer.out_point_seconds, layer.id, layer.visible);
+            out.push(layer);
+            for mut c in children {
+                if c.parent.is_none() {
+                    c.parent = Some(null_id);
+                    // The precomp's opacity applies to everything inside it.
+                    c.ignore_parent_opacity = false;
+                }
+                c.in_point_seconds = c.in_point_seconds.max(t_in);
+                c.out_point_seconds = c.out_point_seconds.min(t_out).max(c.in_point_seconds);
+                c.visible &= visible;
+                out.push(c);
             }
         }
         for (child, pid) in parents {
-            if let (Some(p), Some(layer)) = (ids.get(&pid), layers.iter_mut().find(|l: &&mut Layer| l.id == child)) {
+            if let (Some(p), Some(layer)) = (ids.get(&pid), out.iter_mut().find(|l| l.id == child)) {
                 layer.parent = Some(*p);
+                // After Effects parenting passes the transform, not the opacity.
+                layer.ignore_parent_opacity = true;
             }
         }
-        layers.reverse();
-        comp.layers = layers;
-        compositions.push(AepComposition {
-            name,
-            composition: comp,
-        });
+        out
     }
 
-    for (what, n) in counts {
-        warnings.push(format!("{n} {what}"));
+    /// The image of a footage item: an image file, or one layer (or the merged image) of a
+    /// Photoshop file, read from the recorded path or from the project's folder.
+    fn image(&mut self, id: u32) -> Option<ImportedAsset> {
+        if let Some(done) = self.images.get(&id) {
+            return done.clone();
+        }
+        let loaded = self.load_image(id);
+        if loaded.is_none() {
+            self.lose("footage layers shown empty (file not found, or not an image)");
+        }
+        self.images.insert(id, loaded.clone());
+        loaded
     }
-    warnings.sort();
-    Ok(AepProject {
-        compositions,
-        warnings,
-    })
+
+    fn load_image(&self, id: u32) -> Option<ImportedAsset> {
+        let f = self.footage.get(&id)?;
+        if f.is_solid || f.is_sequence {
+            return None;
+        }
+        let recorded = f.path.as_deref()?;
+        let file_name = recorded.rsplit(['/', '\\']).next().unwrap_or(recorded).to_string();
+        // The recorded path, else the same file name next to the project, in a folder beside
+        // it, or one level up (a project moved with its footage, or opened on another machine).
+        let mut candidates = vec![PathBuf::from(recorded)];
+        if let Some(dir) = &self.base_dir {
+            candidates.push(dir.join(&file_name));
+            let subdirs = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
+            candidates.extend(subdirs.take(64).map(|d| d.join(&file_name)));
+            if let Some(up) = dir.parent() {
+                candidates.push(up.join(&file_name));
+            }
+        }
+        let file = candidates.into_iter().find(|p| p.is_file() && p.metadata().is_ok_and(|m| m.len() <= MAX_FOOTAGE))?;
+        let bytes = std::fs::read(&file).ok()?;
+        let key = format!("{}|footage:{id}", self.key);
+        if bytes.starts_with(b"8BPS") {
+            return psd_footage(&bytes, f, &key, &file_name);
+        }
+        ImportedAsset::from_file(&key, &file_name, bytes)
+    }
 }
 
+/// One layer of a Photoshop file (on a canvas of the document's size when the footage has it),
+/// or the merged image.
+fn psd_footage(bytes: &[u8], f: &craft_aep::Footage, key: &str, file_name: &str) -> Option<ImportedAsset> {
+    let psd = craft_psd::PsdFile::from_bytes(bytes).ok()?;
+    let Some(pl) = f.psd_layer.as_ref().filter(|l| l.index != u32::MAX) else {
+        let img = psd.composite_rgba8().ok()?;
+        return ImportedAsset::from_rgba(key, file_name, img.width, img.height, &img.data);
+    };
+    let img = psd.layer(pl.index as usize)?.rgba8().ok()?;
+    let (dw, dh) = (psd.header.width, psd.header.height);
+    if (f.width, f.height) != (dw, dh) {
+        return ImportedAsset::from_rgba(key, &pl.name, img.width, img.height, &img.data);
+    }
+    // Document-sized footage: the layer's pixels at their place on the canvas.
+    let mut canvas = vec![0u8; dw as usize * dh as usize * 4];
+    for y in 0..img.height as i64 {
+        let cy = img.top as i64 + y;
+        if cy < 0 || cy >= dh as i64 {
+            continue;
+        }
+        for x in 0..img.width as i64 {
+            let cx = img.left as i64 + x;
+            if cx < 0 || cx >= dw as i64 {
+                continue;
+            }
+            let s = ((y * img.width as i64 + x) * 4) as usize;
+            let d = ((cy * dw as i64 + cx) * 4) as usize;
+            canvas[d..d + 4].copy_from_slice(&img.data[s..s + 4]);
+        }
+    }
+    ImportedAsset::from_rgba(key, &pl.name, dw, dh, &canvas)
+}
+
+/// A precomp layer's source: (composition id, start, stretch, After Effects layer id).
+type Precomp = (u32, f64, f64, u32);
+
+/// One layer; times are shifted by `offset`, the id is keyed by `path`.
 fn read_layer(
     l: &Chunk,
     comp: &Composition,
-    sources: &HashMap<u32, Source>,
+    b: &mut Build,
+    offset: f64,
+    path: &str,
     ids: &mut HashMap<u32, LayerId>,
     parents: &mut Vec<(LayerId, u32)>,
-    counts: &mut HashMap<&'static str, usize>,
-) -> Option<Layer> {
+) -> Option<(Layer, Option<Precomp>)> {
     let ldta = l.child(b"ldta")?;
     let d = ldta.data;
     let ae_id = u4(d, 0x00);
@@ -828,13 +1016,16 @@ fn read_layer(
         let s = ratio(s4(d, 0x08) as f64, den);
         if s == 0.0 { 1.0 } else { s }
     };
-    let start = ratio(s4(d, 0x0C) as f64, u4(d, 0x10));
+    let start = offset + ratio(s4(d, 0x0C) as f64, u4(d, 0x10));
     let t_in = start + ratio(s4(d, 0x14) as f64, u4(d, 0x18)) * stretch;
     let t_out = start + ratio(s4(d, 0x1C) as f64, u4(d, 0x20)) * stretch;
     let flags_b = u1(d, 0x26);
     let flags_c = u1(d, 0x27);
     let kind = u1(d, 0x83);
-    let source = sources.get(&u4(d, 0x28));
+    let source_id = u4(d, 0x28);
+    let source = b.sources.get(&source_id);
+    let time = move |ticks: i32, base: u32| start + ratio(ticks as f64, base) * stretch;
+    let mut precomp = None;
     let mut name = l.utf8().unwrap_or_default();
     if name.is_empty() {
         name = source.map(|s| s.name.clone()).unwrap_or_else(|| "Layer".into());
@@ -856,7 +1047,7 @@ fn read_layer(
                 .unwrap_or_default();
             let first = docs.first();
             let mut tc = TextContent {
-                font_family: family_for(first.and_then(|d| d.font.as_deref())),
+                font_family: crate::assets::family_for(first.and_then(|d| d.font.as_deref())),
                 ..TextContent::default()
             };
             if let Some(d) = first {
@@ -899,12 +1090,18 @@ fn read_layer(
             };
             (LayerContent::Text(tc), None)
         }
-        4 => {
-            *counts.entry("shape layers imported without their shapes").or_default() += 1;
-            (LayerContent::Null, None)
-        }
+        4 => match b.craft.get(&ae_id) {
+            Some(cl) => {
+                let mut cx = shapes::Cx { time: &time, counts: &mut b.counts };
+                (LayerContent::Vector(shapes::import(cl, &mut cx)), None)
+            }
+            None => {
+                b.lose("shape layers imported without their shapes (unreadable contents)");
+                (LayerContent::Null, None)
+            }
+        },
         1 | 2 => {
-            *counts.entry("cameras or lights skipped").or_default() += 1;
+            b.lose("cameras or lights skipped");
             return None;
         }
         _ => match source {
@@ -921,21 +1118,19 @@ fn read_layer(
                     Some((s.width, s.height)),
                 )
             }
-            Some(s) if flags_b & 0x80 == 0 => {
-                *counts
-                    .entry(if s.is_comp {
-                        "precomps shown as empty nulls"
-                    } else {
-                        "footage layers shown as empty nulls (media is not embedded in .aep)"
-                    })
-                    .or_default() += 1;
+            Some(s) if flags_b & 0x80 == 0 && s.is_comp => {
+                precomp = Some((source_id, start, stretch, ae_id));
                 (LayerContent::Null, Some((s.width, s.height)))
             }
+            Some(s) if flags_b & 0x80 == 0 => match b.image(source_id) {
+                Some(img) => (LayerContent::Image { asset: img.id }, Some((img.width as f32, img.height as f32))),
+                None => (LayerContent::Null, Some((s.width, s.height))),
+            },
             _ => (LayerContent::Null, None),
         },
     };
 
-    let id = LayerId::new();
+    let id = stable_layer_id(&format!("{}|{path}/{ae_id}", b.key));
     ids.insert(ae_id, id);
     let parent = u4(d, 0x84);
     if parent != 0 {
@@ -950,7 +1145,6 @@ fn read_layer(
     layer.label = u1(d, 0x3D).min(16);
 
     // Transform group.
-    let time = |ticks: i32, base: u32| start + ratio(ticks as f64, base) * stretch;
     let center = Vec3::new(comp.width as f32 / 2.0, comp.height as f32 / 2.0, 0.0);
     let anchor_default = src_size
         .map(|(w, h)| Vec3::new(w / 2.0, h / 2.0, 0.0))
@@ -1001,21 +1195,38 @@ fn read_layer(
     // Text layers: AE's (0,0) is the baseline at the justification point; ours is the
     // top-left of the padded text block. Shift the anchor so the text lands where AE puts it.
     if let LayerContent::Text(tc) = &layer.content {
-        let style = zeno_engine::render::text_raster::style_for(tc);
-        let map = zeno_engine::render::fonts::caret_map_block(tc.text.fallback_value(), &style);
-        if let Some(line) = map.lines.first() {
-            let (x0, x1) = (line.xs[0], line.xs[line.xs.len() - 1]);
-            let ox = match tc.alignment {
-                TextAlignment::Center => (x0 + x1) / 2.0,
-                TextAlignment::Right => x1,
-                _ => x0,
-            };
-            let oy = line.top + line.height * 0.78;
-            let off = Vec3::new(ox, oy, 0.0);
-            layer.transform.anchor_point = map_prop(layer.transform.anchor_point.clone(), move |a| a + off);
+        let off = text_origin(tc);
+        layer.transform.anchor_point = map_prop(layer.transform.anchor_point.clone(), move |a| a + off);
+    }
+    // Blend modes we have (craft-aep decodes the code).
+    if let Some(h) = b.craft.get(&ae_id).and_then(|cl| cl.header()) {
+        use craft_aep::BlendMode as Ae;
+        layer.blend_mode = match h.blend_mode {
+            Ae::Add => BlendMode::Add,
+            Ae::Multiply => BlendMode::Multiply,
+            Ae::Screen => BlendMode::Screen,
+            Ae::Overlay => BlendMode::Overlay,
+            Ae::Difference => BlendMode::Difference,
+            Ae::Normal | Ae::Other(0) => BlendMode::Normal,
+            Ae::Other(_) => {
+                b.lose("layers with a blend mode we do not have drawn as Normal");
+                BlendMode::Normal
+            }
+        };
+        if h.is_adjustment() {
+            b.lose("adjustment layers ignored");
+            layer.visible = false;
         }
     }
-    Some(layer)
+    if let Some(cl) = b.craft.get(&ae_id) {
+        if !cl.masks().is_empty() {
+            b.lose("layers with masks shown unmasked");
+        }
+        if cl.track_matte().is_some() {
+            b.lose("track mattes ignored");
+        }
+    }
+    Some((layer, precomp))
 }
 
 /// Keyframe tick times of a stream (used for source-text documents).

@@ -1,14 +1,17 @@
 //! # zeno-import
 //!
-//! Importers for external asset formats (Adobe Photoshop PSD, Lottie animations) into native `.arx` compositions.
+//! Importers for external formats (Adobe After Effects `.aep`, Adobe Photoshop `.psd`, Lottie)
+//! into native compositions.
 
 pub mod aep;
+pub mod assets;
 pub mod error;
 pub mod lottie;
 pub mod psd;
 pub mod report;
 
+pub use assets::ImportedAsset;
 pub use error::ImportError;
 pub use lottie::LottieImporter;
-pub use psd::{PsdImporter, PsdLayerRecord, PsdMaskData, PsdTextData};
+pub use psd::{PsdImport, PsdImporter};
 pub use report::ImportReport;

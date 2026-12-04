@@ -500,69 +500,68 @@ pub fn evaluate(
 
     // 3. Resolve parent-child hierarchy matrices and net opacities
     let mut world_matrices: HashMap<LayerId, Mat4> = HashMap::with_capacity(active_layers.len());
-    let mut net_opacities: HashMap<LayerId, f32> = HashMap::with_capacity(active_layers.len());
+    // Net opacity and the opacity a layer received from above (for children that ignore
+    // their parent's own opacity, as After Effects parenting does).
+    let mut net_opacities: HashMap<LayerId, (f32, f32)> = HashMap::with_capacity(active_layers.len());
 
+    /// Returns (world matrix, net opacity, inherited opacity).
     fn resolve_node(
         id: LayerId,
         layer_map: &HashMap<LayerId, &Layer>,
         local_matrices: &HashMap<LayerId, Mat4>,
         local_opacities: &HashMap<LayerId, f32>,
         world_matrices: &mut HashMap<LayerId, Mat4>,
-        net_opacities: &mut HashMap<LayerId, f32>,
+        net_opacities: &mut HashMap<LayerId, (f32, f32)>,
         visited: &mut HashSet<LayerId>,
-    ) -> (Mat4, f32) {
-        if let (Some(&cached_mat), Some(&cached_op)) =
+    ) -> (Mat4, f32, f32) {
+        if let (Some(&cached_mat), Some(&(net, inh))) =
             (world_matrices.get(&id), net_opacities.get(&id))
         {
-            return (cached_mat, cached_op);
+            return (cached_mat, net, inh);
         }
 
         if !visited.insert(id) {
             // Cycle detected: fallback to identity
-            return (Mat4::IDENTITY, 1.0);
+            return (Mat4::IDENTITY, 1.0, 1.0);
         }
 
         let local_mat = local_matrices.get(&id).copied().unwrap_or(Mat4::IDENTITY);
         let local_op = local_opacities.get(&id).copied().unwrap_or(1.0);
 
-        let (parent_mat, parent_op) = if let Some(layer) = layer_map.get(&id) {
-            if let Some(parent_id) = layer.parent {
-                if layer_map.contains_key(&parent_id) {
-                    resolve_node(
-                        parent_id,
-                        layer_map,
-                        local_matrices,
-                        local_opacities,
-                        world_matrices,
-                        net_opacities,
-                        visited,
-                    )
-                } else {
-                    (Mat4::IDENTITY, 1.0)
-                }
-            } else {
-                (Mat4::IDENTITY, 1.0)
-            }
-        } else {
-            (Mat4::IDENTITY, 1.0)
+        let parent = layer_map
+            .get(&id)
+            .and_then(|l| l.parent)
+            .filter(|p| layer_map.contains_key(p));
+        let (parent_mat, parent_net, parent_inh) = match parent {
+            Some(parent_id) => resolve_node(
+                parent_id,
+                layer_map,
+                local_matrices,
+                local_opacities,
+                world_matrices,
+                net_opacities,
+                visited,
+            ),
+            None => (Mat4::IDENTITY, 1.0, 1.0),
         };
 
         let world_mat = parent_mat * local_mat;
-        let own_opacity = layer_map.get(&id).is_some_and(|l| l.ignore_parent_opacity);
-        let net_op = if own_opacity { local_op } else { parent_op * local_op };
+        let ignore = layer_map.get(&id).is_some_and(|l| l.ignore_parent_opacity);
+        let inherited = if ignore { parent_inh } else { parent_net };
+        let net_op = inherited * local_op;
 
         world_matrices.insert(id, world_mat);
-        net_opacities.insert(id, net_op);
+        net_opacities.insert(id, (net_op, inherited));
         visited.remove(&id);
 
-        (world_mat, net_op)
+        (world_mat, net_op, inherited)
     }
 
     let mut visited = HashSet::new();
     let mut resolved_layers = Vec::with_capacity(active_layers.len());
 
     for layer in active_layers {
-        let (world_matrix, net_opacity) = resolve_node(
+        let (world_matrix, net_opacity, _) = resolve_node(
             layer.id,
             &layer_map,
             &local_matrices,

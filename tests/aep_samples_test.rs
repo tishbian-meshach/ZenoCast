@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use zeno_engine::{LayerContent, ShapeItem};
 use zeno_import::aep::import_project;
 
 fn approx(a: f64, b: f64, tol: f64) -> bool {
@@ -37,6 +38,11 @@ fn aep_samples_match_after_effects() {
             continue;
         }
         let file = path.file_name().unwrap().to_string_lossy().to_string();
+        // Upstream pair out of sync: the .aep holds "Gray Solid 1/2" in a 1920x1080 comp, the
+        // .json "Solid 1/2" in a 100x100 one.
+        if file == "selection_both_layers.aep" {
+            continue;
+        }
         let bytes = std::fs::read(&path).unwrap();
         let project = match import_project(&bytes) {
             Ok(p) => p,
@@ -55,7 +61,13 @@ fn aep_samples_match_after_effects() {
             .collect();
         for ec in comps {
             let name = ec["name"].as_str().unwrap_or("");
-            let Some(c) = project.compositions.iter().find(|c| c.name == name) else {
+            // Names can repeat: prefer the composition of the same size.
+            let same_size = |c: &&zeno_import::aep::AepComposition| {
+                c.composition.width as f64 == ec["width"].as_f64().unwrap_or(0.0)
+                    && c.composition.height as f64 == ec["height"].as_f64().unwrap_or(0.0)
+            };
+            let named = || project.compositions.iter().filter(|c| c.name == name);
+            let Some(c) = named().find(same_size).or_else(|| named().next()) else {
                 problems.push(format!("{file}: missing comp '{name}'"));
                 continue;
             };
@@ -84,6 +96,9 @@ fn aep_samples_match_after_effects() {
                     continue;
                 };
                 let (ein, eout) = (el["inPoint"].as_f64().unwrap_or(0.0), el["outPoint"].as_f64().unwrap_or(0.0));
+                // A negative stretch makes After Effects report the in point after the out point;
+                // ours are ordered.
+                let (ein, eout) = (ein.min(eout), ein.max(eout));
                 if !approx(l.in_point_seconds, ein, 0.01) || !approx(l.out_point_seconds, eout, 0.01) {
                     problems.push(format!(
                         "{file}/{name}/{lname}: in/out {}/{} vs {ein}/{eout}",
@@ -228,4 +243,60 @@ fn text_layers_and_their_source_text() {
         let col = t.color.fallback_value();
         assert!((col.r - 0.9216).abs() < 1e-3 && (col.g - 0.9216).abs() < 1e-3);
     }
+}
+
+/// A Photoshop file imported into After Effects as a composition: each PSD layer is footage,
+/// read from `assets/8bits.psd` beside the project (the recorded path is a Windows one).
+#[test]
+fn photoshop_layers_as_footage() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/aep/psd_comp.aep");
+    let p = zeno_import::aep::import_project_at(&std::fs::read(&path).unwrap(), Some(&path)).unwrap();
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    let comp = &p.compositions.iter().find(|c| c.name == "8bits").unwrap().composition;
+    let names: Vec<&str> = comp.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["black", "white with mask"]);
+    for layer in &comp.layers {
+        let LayerContent::Image { asset } = layer.content else { panic!("{} is not an image", layer.name) };
+        let a = p.assets.iter().find(|a| a.id == asset).unwrap();
+        assert_eq!((a.width, a.height), (25, 26));
+        assert!(comp.assets.iter().any(|r| r.id == asset));
+        let img = image::load_from_memory(&a.bytes).unwrap().to_rgba8();
+        // Both layers are soft alpha ramps of one colour.
+        let shown: Vec<[u8; 3]> = img.pixels().filter(|px| px.0[3] > 0).map(|px| [px.0[0], px.0[1], px.0[2]]).collect();
+        assert!(shown.len() > 100, "{} is empty", layer.name);
+        let expected = if layer.name == "black" { [0, 0, 0] } else { [255, 255, 255] };
+        assert!(shown.iter().all(|px| *px == expected), "{}: {:?}", layer.name, shown[0]);
+    }
+    // Without the project's location the footage cannot be found: the layers stay empty.
+    let p = import_project(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(p.assets.is_empty());
+    assert!(p.warnings.iter().any(|w| w.contains("footage")));
+}
+
+/// Shape layer contents come over as vector items.
+#[test]
+fn shape_layer_contents() {
+    let p = fixture("mask_shape_and_text_layers.aep");
+    let comp = &p.compositions[0].composition;
+    let shape = comp.layers.iter().find(|l| l.name == "shape").unwrap();
+    let LayerContent::Vector(v) = &shape.content else { panic!("shape layer is {:?}", shape.content) };
+    let [ShapeItem::Group { items, visible: true, .. }] = v.items.as_slice() else { panic!("{:?}", v.items) };
+    let [ShapeItem::Rect { size, .. }, ..] = items.as_slice() else { panic!("{items:?}") };
+    assert_eq!(size.evaluate_at(0.0), zeno_core::Vec2::new(100.0, 100.0));
+    assert!(p.warnings.iter().any(|w| w.contains("masks")));
+}
+
+/// Ids are derived from the project's path and the layers, so a project read again (a
+/// live-linked source after a save in After Effects) keeps them.
+#[test]
+fn ids_are_stable_across_imports() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/aep/psd_comp.aep");
+    let bytes = std::fs::read(&path).unwrap();
+    let ids = |p: zeno_import::aep::AepProject| -> Vec<_> {
+        p.compositions.iter().flat_map(|c| c.composition.layers.iter().map(|l| l.id)).collect()
+    };
+    let a = ids(zeno_import::aep::import_project_at(&bytes, Some(&path)).unwrap());
+    let b = ids(zeno_import::aep::import_project_at(&bytes, Some(&path)).unwrap());
+    assert!(!a.is_empty());
+    assert_eq!(a, b);
 }

@@ -5,207 +5,101 @@ use zeno_core::Vec3;
 use zeno_engine::{BlendMode, LayerContent};
 use zeno_import::{ImportReport, LottieImporter, PsdImporter};
 
-/// Helper to generate a minimal valid binary PSD stream with specified layers.
+/// A real Photoshop document written by craft-psd: a background, a group holding a
+/// half-transparent multiply layer and a hidden layer, and a `bind:` type layer.
 fn create_test_psd_bytes() -> Vec<u8> {
-    let mut bytes = Vec::new();
+    use craft_psd::descriptor::{UnicodeString, Value};
+    use craft_psd::{BlendMode as Pb, Descriptor, GroupSpec, LayerSpec, PixelData, PsdBuilder, TaggedBlock};
 
-    // 1. Header (26 bytes)
-    bytes.extend_from_slice(b"8BPS"); // Signature
-    bytes.extend_from_slice(&1u16.to_be_bytes()); // Version 1
-    bytes.extend_from_slice(&[0u8; 6]); // Reserved
-    bytes.extend_from_slice(&3u16.to_be_bytes()); // Channels (3)
-    bytes.extend_from_slice(&1080u32.to_be_bytes()); // Height
-    bytes.extend_from_slice(&1920u32.to_be_bytes()); // Width
-    bytes.extend_from_slice(&8u16.to_be_bytes()); // Depth (8-bit)
-    bytes.extend_from_slice(&3u16.to_be_bytes()); // ColorMode (3 = RGB)
+    let solid = |w: u32, h: u32, rgba: [u8; 4]| PixelData::Rgba8(rgba.repeat((w * h) as usize));
+    let mut b = PsdBuilder::new(1920, 1080);
+    b.push_layer(LayerSpec::new("Background", 0, 0, 1920, 1080, solid(1920, 1080, [10, 20, 30, 255])));
+    b.begin_group(GroupSpec { opacity: 128, ..GroupSpec::new("Card") });
+    let mut card = LayerSpec::new("Card Fill", 200, 100, 400, 60, solid(400, 60, [200, 40, 40, 255]));
+    card.blend_mode = Pb::Multiply;
+    b.push_layer(card);
+    let mut hidden = LayerSpec::new("Hidden", 0, 0, 10, 10, solid(10, 10, [255, 255, 255, 255]));
+    hidden.visible = false;
+    b.push_layer(hidden);
+    b.end_group().unwrap();
 
-    // 2. Color Mode Data Section (Length = 0)
-    bytes.extend_from_slice(&0u32.to_be_bytes());
-
-    // 3. Image Resources Section (Length = 0)
-    bytes.extend_from_slice(&0u32.to_be_bytes());
-
-    // 4. Layer and Mask Information Section
-    let mut layer_info = Vec::new();
-    let layer_count: i16 = 3;
-    layer_info.extend_from_slice(&layer_count.to_be_bytes());
-
-    // Helper to build a layer record
-    let make_layer_record = |name: &str,
-                             top: i32,
-                             left: i32,
-                             bottom: i32,
-                             right: i32,
-                             blend_key: &[u8; 4],
-                             opacity: u8,
-                             has_mask: bool,
-                             is_text: bool|
-     -> Vec<u8> {
-        let mut r = Vec::new();
-        // Rect bounds
-        r.extend_from_slice(&top.to_be_bytes());
-        r.extend_from_slice(&left.to_be_bytes());
-        r.extend_from_slice(&bottom.to_be_bytes());
-        r.extend_from_slice(&right.to_be_bytes());
-
-        // Channels count: 3 (R, G, B)
-        r.extend_from_slice(&3u16.to_be_bytes());
-        for ch_id in 0..3i16 {
-            r.extend_from_slice(&ch_id.to_be_bytes());
-            r.extend_from_slice(&2u32.to_be_bytes()); // length
-        }
-
-        // Blend mode sig
-        r.extend_from_slice(b"8BIM");
-        r.extend_from_slice(blend_key);
-        r.push(opacity); // opacity
-        r.push(0); // clipping
-        r.push(0); // flags (0 = visible)
-        r.push(0); // filler
-
-        // Extra data section
-        let mut extra = Vec::new();
-
-        // Mask data
-        if has_mask {
-            let mut mask_block = Vec::new();
-            mask_block.extend_from_slice(&10i32.to_be_bytes()); // top
-            mask_block.extend_from_slice(&10i32.to_be_bytes()); // left
-            mask_block.extend_from_slice(&100i32.to_be_bytes()); // bottom
-            mask_block.extend_from_slice(&100i32.to_be_bytes()); // right
-            mask_block.push(0); // default color (0 = alpha)
-            mask_block.push(0); // flags
-            mask_block.extend_from_slice(&[0u8; 2]); // padding to 20 bytes
-
-            extra.extend_from_slice(&(mask_block.len() as u32).to_be_bytes());
-            extra.extend_from_slice(&mask_block);
-        } else {
-            extra.extend_from_slice(&0u32.to_be_bytes());
-        }
-
-        // Blending ranges (0 len)
-        extra.extend_from_slice(&0u32.to_be_bytes());
-
-        // Layer Name (Pascal string padded to 4 bytes)
-        let name_bytes = name.as_bytes();
-        extra.push(name_bytes.len() as u8);
-        extra.extend_from_slice(name_bytes);
-        let rem = (name_bytes.len() + 1) % 4;
-        if rem != 0 {
-            extra.extend_from_slice(&vec![0u8; 4 - rem]);
-        }
-
-        // Additional tagged blocks
-        if is_text {
-            extra.extend_from_slice(b"8BIM");
-            extra.extend_from_slice(b"TySh");
-            let tysh_data = vec![0u8; 8];
-            extra.extend_from_slice(&(tysh_data.len() as u32).to_be_bytes());
-            extra.extend_from_slice(&tysh_data);
-        }
-
-        r.extend_from_slice(&(extra.len() as u32).to_be_bytes());
-        r.extend_from_slice(&extra);
-        r
-    };
-
-    // Layer 0: Background
-    layer_info.extend_from_slice(&make_layer_record(
-        "Background",
-        0,
-        0,
-        1080,
-        1920,
-        b"norm",
-        255,
-        false,
-        false,
-    ));
-    // Layer 1: Bound Text
-    layer_info.extend_from_slice(&make_layer_record(
-        "bind:match.team1_name",
-        100,
-        200,
-        160,
-        600,
-        b"norm",
-        255,
-        false,
-        true,
-    ));
-    // Layer 2: Multiply Masked Layer
-    layer_info.extend_from_slice(&make_layer_record(
-        "Masked Layer",
-        0,
-        0,
-        500,
-        500,
-        b"mul ",
-        128,
-        true,
-        false,
-    ));
-
-    // Channel image raw dummy bytes for each layer channel
-    for _ in 0..9 {
-        layer_info.extend_from_slice(&0u16.to_be_bytes()); // Compression: Raw
+    // Type layer: text descriptor with a minimal text engine document.
+    let engine = craft_psd::engine_data::minimal("Team A\r", "Inter-Bold", 40.0, [1.0, 1.0, 1.0], 0);
+    let d = Descriptor::new("TxLr")
+        .with("Txt ", Value::Text(UnicodeString::new_nul("Team A\r")))
+        .with("EngineData", Value::RawData(engine));
+    let mut tysh = Vec::new();
+    tysh.extend_from_slice(&1u16.to_be_bytes());
+    for v in [1.0f64, 0.0, 0.0, 1.0, 220.0, 140.0] {
+        tysh.extend_from_slice(&v.to_be_bytes());
     }
-
-    let mut layer_section = Vec::new();
-    layer_section.extend_from_slice(&(layer_info.len() as u32).to_be_bytes());
-    layer_section.extend_from_slice(&layer_info);
-
-    bytes.extend_from_slice(&(layer_section.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(&layer_section);
-
-    bytes
+    tysh.extend_from_slice(&50u16.to_be_bytes());
+    tysh.extend_from_slice(&16u32.to_be_bytes());
+    tysh.extend_from_slice(&d.to_bytes());
+    tysh.extend_from_slice(&1u16.to_be_bytes());
+    tysh.extend_from_slice(&16u32.to_be_bytes());
+    tysh.extend_from_slice(&Descriptor::new("warp").to_bytes());
+    tysh.extend_from_slice(&[0; 32]);
+    let mut text = LayerSpec::new("bind:match.team1_name", 220, 110, 160, 40, solid(160, 40, [255, 255, 255, 255]));
+    text.extra_blocks.push(TaggedBlock::new(*b"TySh", tysh));
+    b.push_layer(text);
+    b.to_bytes().unwrap()
 }
 
 #[test]
-fn test_psd_importer_hierarchy_masks_and_text() {
+fn test_psd_importer_pixels_groups_and_text() {
     let psd_bytes = create_test_psd_bytes();
-    let (comp, report) =
-        PsdImporter::import_bytes(&psd_bytes, None).expect("Failed to import test PSD");
+    let import = PsdImporter::import(&psd_bytes, "/shows/match.psd").expect("Failed to import test PSD");
+    let (comp, report) = (&import.composition, &import.report);
 
-    assert_eq!(comp.width, 1920);
-    assert_eq!(comp.height, 1080);
-    assert_eq!(report.imported_layers, 3);
+    assert_eq!((comp.width, comp.height), (1920, 1080));
     assert!(report.success);
+    let names: Vec<&str> = comp.layers.iter().map(|l| l.name.as_str()).collect();
+    // Bottom to top, the group before its children.
+    assert_eq!(names, ["Background", "Card", "Card Fill", "Hidden", "bind:match.team1_name"]);
 
-    // PSD stores bottom-to-top, reverse gives top-to-bottom:
-    // Index 0: Masked Layer
-    // Index 1: bind:match.team1_name
-    // Index 2: Background
-    assert_eq!(comp.layers.len(), 3);
+    // Pixel layers carry their real pixels, centred on their rectangle.
+    let card = &comp.layers[2];
+    let LayerContent::Image { asset } = card.content else { panic!("Card Fill should be an image") };
+    let png = import.assets.iter().find(|a| a.id == asset).expect("asset stored");
+    assert_eq!((png.width, png.height), (400, 60));
+    let decoded = image::load_from_memory(&png.bytes).unwrap().to_rgba8();
+    assert_eq!(decoded.get_pixel(10, 10).0, [200, 40, 40, 255]);
+    assert_eq!(card.transform.position.evaluate_at(0.0), Vec3::new(400.0, 130.0, 0.0));
+    assert_eq!(card.transform.anchor_point.evaluate_at(0.0), Vec3::new(200.0, 30.0, 0.0));
+    assert_eq!(card.blend_mode, BlendMode::Multiply);
+    assert!(comp.assets.iter().any(|a| a.id == asset));
 
-    // Verify Masked Layer
-    let masked_layer = &comp.layers[0];
-    assert_eq!(masked_layer.name, "Masked Layer");
-    assert_eq!(masked_layer.blend_mode, BlendMode::Multiply);
-    assert!(
-        masked_layer.mask.is_some(),
-        "Layer should have mask attached"
-    );
+    // The group is the parent and carries the opacity; a hidden layer stays hidden.
+    let group = &comp.layers[1];
+    assert_eq!(card.parent, Some(group.id));
+    assert!((group.transform.opacity_percent.evaluate_at(0.0) - 50.2).abs() < 0.1);
+    assert!(!comp.layers[3].visible);
 
-    // Verify Text Layer & Auto Data Binding
-    let text_layer = &comp.layers[1];
-    assert_eq!(text_layer.name, "bind:match.team1_name");
+    // The type layer is live text, bound to the data field.
+    let text_layer = &comp.layers[4];
     match &text_layer.content {
         LayerContent::Text(txt) => {
             assert_eq!(txt.text.evaluate_at(0.0), "{match.team1_name}");
+            assert_eq!(*txt.font_size.fallback_value(), 40.0);
+            assert_eq!(txt.font_family, "Inter Display Bold");
         }
         other => panic!("Expected Text content, got {:?}", other),
     }
+    assert_eq!(text_layer.transform.position.evaluate_at(0.0), Vec3::new(220.0, 140.0, 0.0));
+    assert_eq!(report.bindings_created, [("bind:match.team1_name".to_string(), "match.team1_name".to_string())]);
 
-    // Verify Report recorded the binding
-    assert_eq!(report.bindings_created.len(), 1);
-    assert_eq!(
-        report.bindings_created[0],
-        (
-            "bind:match.team1_name".to_string(),
-            "match.team1_name".to_string()
-        )
-    );
+    // The same file imported again keeps every id (live-linked sources rely on it).
+    let again = PsdImporter::import(&psd_bytes, "/shows/match.psd").unwrap();
+    let ids = |c: &zeno_engine::Composition| c.layers.iter().map(|l| l.id).collect::<Vec<_>>();
+    assert_eq!(ids(&again.composition), ids(comp));
+    assert_eq!(again.assets.iter().map(|a| a.id).collect::<Vec<_>>(), import.assets.iter().map(|a| a.id).collect::<Vec<_>>());
+}
+
+#[test]
+fn test_psd_importer_rejects_garbage() {
+    assert!(PsdImporter::import(b"8BPS\0\x01garbage", "x.psd").is_err());
+    assert!(PsdImporter::import(b"not a psd", "x.psd").is_err());
 }
 
 #[test]

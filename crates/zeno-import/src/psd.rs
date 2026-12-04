@@ -1,513 +1,307 @@
-//! Adobe Photoshop (.psd) parser and scene graph converter.
+//! Adobe Photoshop (`.psd` / `.psb`) import, on craft-psd (MIT OR Apache-2.0, vendored).
 //!
-//! Preserves:
-//! - Layer positions, dimensions, visibility, opacity, and blend modes.
-//! - Nested group hierarchies and mask clipping insets.
-//! - Text layers (font family, size, color, content).
-//! - Automatic variable binding generation via `bind:` layer name prefix.
-//! - Comprehensive audit reporting for layer effects and unsupported features.
+//! Every pixel layer becomes an image layer with its real pixels (the user mask applied), groups
+//! become parents (their opacity and visibility carry to the children), type layers become
+//! editable text at the same origin, solid colour fill layers become rectangles. Layer and asset
+//! ids are derived from the file key and Photoshop's layer id, so importing the same document
+//! again (a live-linked source after a save in Photoshop) gives the same ids.
+//!
+//! A text layer named `bind:<path>` shows `{<path>}`, bound to that data field.
+//!
+//! Reported, not applied: adjustment layers, layer styles, clipping masks, blend modes we do
+//! not have, vector masks.
 
-use std::path::Path;
-use zeno_core::{Color, LayerId, Property, Vec3};
-use zeno_engine::{BlendMode, Composition, Layer, LayerContent, Mask, MaskMode, TextContent};
+use std::collections::HashMap;
 
+use craft_psd::{BlendMode as PsdBlend, LayerNode, PsdFile};
+use zeno_core::{Color, LayerId, Property, Vec2, Vec3};
+use zeno_engine::{BlendMode, Composition, Fill, Layer, LayerContent, ShapeContent, ShapeGeometry, TextAlignment, TextContent};
+
+use crate::assets::{ImportedAsset, family_for, stable_layer_id, text_origin};
 use crate::error::ImportError;
 use crate::report::ImportReport;
 
-/// PSD layer record metadata extracted from binary descriptor.
-#[derive(Debug, Clone)]
-pub struct PsdLayerRecord {
-    pub name: String,
-    pub top: i32,
-    pub left: i32,
-    pub bottom: i32,
-    pub right: i32,
-    pub opacity: f32,
-    pub visible: bool,
-    pub blend_mode: BlendMode,
-    pub is_group: bool,
-    pub is_group_end: bool,
-    pub text_data: Option<PsdTextData>,
-    pub mask_data: Option<PsdMaskData>,
-    pub effects: Vec<String>,
+/// Hard limit for untrusted files.
+const MAX_FILE: usize = 2 * 1024 * 1024 * 1024;
+const MAX_DEPTH: usize = 64;
+
+/// A converted document.
+pub struct PsdImport {
+    pub composition: Composition,
+    pub report: ImportReport,
+    /// The pixels of the image layers, referenced by `composition.assets`.
+    pub assets: Vec<ImportedAsset>,
 }
 
-/// Text payload embedded inside a PSD type tool layer.
-#[derive(Debug, Clone)]
-pub struct PsdTextData {
-    pub text: String,
-    pub font_name: String,
-    pub font_size: f32,
-    pub color: Color,
-}
-
-/// Mask metadata for clipped layers.
-#[derive(Debug, Clone)]
-pub struct PsdMaskData {
-    pub top: i32,
-    pub left: i32,
-    pub bottom: i32,
-    pub right: i32,
-    pub default_color: u8,
-}
-
-/// Standalone PSD importer converting binary PSD streams into native compositions.
+/// Photoshop importer.
 pub struct PsdImporter;
 
 impl PsdImporter {
-    /// Ingests a PSD byte buffer and generates a `Composition` and `ImportReport`.
-    pub fn import_bytes(
-        bytes: &[u8],
-        _asset_dir: Option<&Path>,
-    ) -> Result<(Composition, ImportReport), ImportError> {
-        let mut report = ImportReport::new("imported.psd", "PSD");
-
-        if bytes.len() < 26 {
-            return Err(ImportError::InvalidSignature(
-                "File too small for PSD header".into(),
-            ));
+    /// Converts a document. `key` identifies the file (its path) and seeds the stable ids.
+    pub fn import(bytes: &[u8], key: &str) -> Result<PsdImport, ImportError> {
+        if bytes.len() > MAX_FILE {
+            return Err(ImportError::MalformedLayer("The file is too large".into()));
         }
-
-        // 1. Validate Header Signature "8BPS"
-        if &bytes[0..4] != b"8BPS" {
-            return Err(ImportError::InvalidSignature(format!(
-                "Expected '8BPS', got '{:?}'",
-                &bytes[0..4]
-            )));
+        if !bytes.starts_with(b"8BPS") {
+            return Err(ImportError::InvalidSignature("Not a Photoshop document (.psd)".into()));
         }
-
-        let version = u16::from_be_bytes([bytes[4], bytes[5]]);
-        if version != 1 {
-            return Err(ImportError::UnsupportedVersion(version));
-        }
-
-        let _channels = u16::from_be_bytes([bytes[12], bytes[13]]);
-        let height = u32::from_be_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
-        let width = u32::from_be_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
-        let depth = u16::from_be_bytes([bytes[22], bytes[23]]);
-        let color_mode = u16::from_be_bytes([bytes[24], bytes[25]]);
-
-        if depth != 8 && depth != 16 {
-            report.add_warning(format!("Non-standard bit depth: {} bits", depth));
-        }
-        if color_mode != 3 {
-            report.add_warning(format!("Non-RGB color mode: mode {}", color_mode));
-        }
-
-        let mut offset = 26;
-
-        // 2. Skip Color Mode Data Section
-        if offset + 4 > bytes.len() {
-            return Err(ImportError::MalformedLayer(
-                "Unexpected EOF at color mode section".into(),
-            ));
-        }
-        let color_mode_len = u32::from_be_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ]) as usize;
-        offset += 4 + color_mode_len;
-
-        // 3. Skip Image Resources Section
-        if offset + 4 > bytes.len() {
-            return Err(ImportError::MalformedLayer(
-                "Unexpected EOF at image resources section".into(),
-            ));
-        }
-        let image_res_len = u32::from_be_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ]) as usize;
-        offset += 4 + image_res_len;
-
-        // 4. Layer and Mask Information Section
-        if offset + 4 > bytes.len() {
-            return Err(ImportError::MalformedLayer(
-                "Unexpected EOF at layer info section".into(),
-            ));
-        }
-        let layer_and_mask_len = u32::from_be_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ]) as usize;
-        offset += 4;
-
-        let end_of_layer_section = (offset + layer_and_mask_len).min(bytes.len());
-
-        let raw_records = if layer_and_mask_len > 0 && offset + 4 <= end_of_layer_section {
-            let layer_info_len = u32::from_be_bytes([
-                bytes[offset],
-                bytes[offset + 1],
-                bytes[offset + 2],
-                bytes[offset + 3],
-            ]) as usize;
-            offset += 4;
-            let end_of_layer_info = (offset + layer_info_len).min(end_of_layer_section);
-
-            if offset + 2 <= end_of_layer_info {
-                let layer_count_raw = i16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
-                offset += 2;
-                let layer_count = layer_count_raw.unsigned_abs() as usize;
-
-                parse_layer_records(
-                    bytes,
-                    &mut offset,
-                    layer_count,
-                    end_of_layer_info,
-                    &mut report,
-                )?
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
+        let file = PsdFile::from_bytes(bytes).map_err(|e| ImportError::MalformedLayer(e.to_string()))?;
+        let name = key.rsplit(['/', '\\']).next().unwrap_or(key);
+        let (width, height) = (file.header.width.clamp(1, 16384), file.header.height.clamp(1, 16384));
+        let mut cx = Cx {
+            file: &file,
+            key,
+            report: ImportReport::new(name, "PSD"),
+            assets: Vec::new(),
+            layers: Vec::new(),
+            counts: HashMap::new(),
+            used_keys: HashMap::new(),
         };
-
-        // 5. Build Native Composition Hierarchy
-        let mut comp = Composition::new(width.max(1), height.max(1), 60.0, 10.0);
-        let mut group_stack: Vec<LayerId> = Vec::new();
-
-        // PSD stores layers bottom-to-top, reverse to get top-to-bottom broadcast render order
-        let mut layers_to_process = raw_records;
-        layers_to_process.reverse();
-
-        for rec in layers_to_process {
-            if rec.is_group_end {
-                group_stack.pop();
-                continue;
-            }
-
-            let layer_id = LayerId::new();
-            let parent_id = group_stack.last().copied();
-
-            if rec.is_group {
-                report.groups_count += 1;
-                let mut grp_layer = Layer::new(layer_id, rec.name.clone(), LayerContent::Null);
-                grp_layer.parent = parent_id;
-                grp_layer.visible = rec.visible;
-                grp_layer.transform.opacity_percent = Property::constant(rec.opacity);
-                grp_layer.blend_mode = rec.blend_mode;
-
-                comp.layers.push(grp_layer);
-                group_stack.push(layer_id);
-                report.imported_layers += 1;
-                continue;
-            }
-
-            // Check `bind:` layer name convention
-            let mut bound_path = None;
-            if let Some(path) = rec.name.strip_prefix("bind:") {
-                let p = path.trim().to_string();
-                report.add_binding(&rec.name, &p);
-                bound_path = Some(p);
-            }
-
-            // Determine Layer Content: Text or Image
-            let content = if let Some(txt) = rec.text_data {
-                let text_val = if let Some(ref bp) = bound_path {
-                    format!("{{{}}}", bp)
-                } else {
-                    txt.text
-                };
-
-                LayerContent::Text(TextContent {
-                    text: Property::constant(text_val),
-                    font_family: txt.font_name,
-                    font_size: Property::constant(txt.font_size),
-                    color: Property::constant(txt.color),
-                    ..Default::default()
-                })
-            } else {
-                // Generic pixel/image layer
-                LayerContent::Null
-            };
-
-            let mut layer = Layer::new(layer_id, rec.name, content);
-            layer.parent = parent_id;
-            layer.visible = rec.visible;
-            layer.blend_mode = rec.blend_mode;
-            layer.transform.opacity_percent = Property::constant(rec.opacity);
-
-            // Compute local positioning
-            let layer_w = (rec.right - rec.left).max(0) as f32;
-            let layer_h = (rec.bottom - rec.top).max(0) as f32;
-            layer.transform.position = Property::constant(Vec3::new(
-                rec.left as f32 + layer_w * 0.5,
-                rec.top as f32 + layer_h * 0.5,
-                0.0,
-            ));
-
-            // Layer mask if present
-            if let Some(mask) = rec.mask_data {
-                let mask_w = (mask.right - mask.left).max(0) as f32;
-                let mask_h = (mask.bottom - mask.top).max(0) as f32;
-                layer.mask = Some(Mask {
-                    mask_layer: LayerId::new(),
-                    mode: if mask.default_color != 0 {
-                        MaskMode::InvertedAlpha
-                    } else {
-                        MaskMode::Alpha
-                    },
-                });
-                report.add_warning(format!(
-                    "Layer '{}' has mask bounds [{}x{}] applied as Alpha mask",
-                    layer.name, mask_w, mask_h
-                ));
-            }
-
-            comp.layers.push(layer);
-            report.imported_layers += 1;
+        let tree = file.layer_tree_max_depth(MAX_DEPTH);
+        if tree.is_empty() {
+            // A flat document: its composite is the only layer.
+            cx.flat(width, height);
         }
-
+        for node in &tree {
+            cx.node(node, None, true);
+        }
+        let mut comp = Composition::new(width, height, 30.0, 10.0);
+        // Children were pushed bottom first, which is our order.
+        comp.layers = std::mem::take(&mut cx.layers);
+        comp.assets = cx.assets.iter().map(ImportedAsset::asset_ref).collect();
+        let mut report = cx.report;
+        let mut counts: Vec<_> = cx.counts.into_iter().collect();
+        counts.sort();
+        for (what, n) in counts {
+            report.add_unsupported(format!("{n} {what}"));
+        }
         report.success = true;
-        Ok((comp, report))
+        Ok(PsdImport { composition: comp, report, assets: cx.assets })
     }
 }
 
-/// Parses the array of PSD layer records from binary slice.
-fn parse_layer_records(
-    bytes: &[u8],
-    offset: &mut usize,
-    count: usize,
-    end_offset: usize,
-    _report: &mut ImportReport,
-) -> Result<Vec<PsdLayerRecord>, ImportError> {
-    let mut records = Vec::with_capacity(count);
+struct Cx<'a> {
+    file: &'a PsdFile,
+    key: &'a str,
+    report: ImportReport,
+    assets: Vec<ImportedAsset>,
+    layers: Vec<Layer>,
+    counts: HashMap<&'static str, usize>,
+    /// Layers without a Photoshop id are keyed by name; repeated names get a counter.
+    used_keys: HashMap<String, usize>,
+}
 
-    for _ in 0..count {
-        if *offset + 16 > end_offset {
-            break;
-        }
-
-        let top = i32::from_be_bytes([
-            bytes[*offset],
-            bytes[*offset + 1],
-            bytes[*offset + 2],
-            bytes[*offset + 3],
-        ]);
-        let left = i32::from_be_bytes([
-            bytes[*offset + 4],
-            bytes[*offset + 5],
-            bytes[*offset + 6],
-            bytes[*offset + 7],
-        ]);
-        let bottom = i32::from_be_bytes([
-            bytes[*offset + 8],
-            bytes[*offset + 9],
-            bytes[*offset + 10],
-            bytes[*offset + 11],
-        ]);
-        let right = i32::from_be_bytes([
-            bytes[*offset + 12],
-            bytes[*offset + 13],
-            bytes[*offset + 14],
-            bytes[*offset + 15],
-        ]);
-        *offset += 16;
-
-        let channel_count = u16::from_be_bytes([bytes[*offset], bytes[*offset + 1]]) as usize;
-        *offset += 2;
-
-        // Skip channel info records (6 bytes each: 2 ID + 4 length)
-        *offset += channel_count * 6;
-
-        if *offset + 12 > end_offset {
-            break;
-        }
-
-        // Blend mode signature "8BIM"
-        let _sig = &bytes[*offset..*offset + 4];
-        let blend_key = &bytes[*offset + 4..*offset + 8];
-        let opacity_byte = bytes[*offset + 8];
-        let _clipping = bytes[*offset + 9];
-        let flags = bytes[*offset + 10];
-        let _filler = bytes[*offset + 11];
-        *offset += 12;
-
-        let opacity = (opacity_byte as f32 / 255.0) * 100.0;
-        let visible = (flags & 0x02) == 0;
-
-        let blend_mode = match blend_key {
-            b"mul " => BlendMode::Multiply,
-            b"scrn" => BlendMode::Screen,
-            b"over" => BlendMode::Overlay,
-            b"dark" => BlendMode::Darken,
-            b"lite" => BlendMode::Lighten,
-            b"add " => BlendMode::Add,
-            _ => BlendMode::Normal,
-        };
-
-        // Extra data length
-        if *offset + 4 > end_offset {
-            break;
-        }
-        let extra_len = u32::from_be_bytes([
-            bytes[*offset],
-            bytes[*offset + 1],
-            bytes[*offset + 2],
-            bytes[*offset + 3],
-        ]) as usize;
-        *offset += 4;
-        let extra_end = (*offset + extra_len).min(end_offset);
-
-        // 1. Layer mask data
-        let mut mask_data = None;
-        if *offset + 4 <= extra_end {
-            let mask_len = u32::from_be_bytes([
-                bytes[*offset],
-                bytes[*offset + 1],
-                bytes[*offset + 2],
-                bytes[*offset + 3],
-            ]) as usize;
-            *offset += 4;
-            if mask_len >= 20 && *offset + 20 <= extra_end {
-                let m_top = i32::from_be_bytes([
-                    bytes[*offset],
-                    bytes[*offset + 1],
-                    bytes[*offset + 2],
-                    bytes[*offset + 3],
-                ]);
-                let m_left = i32::from_be_bytes([
-                    bytes[*offset + 4],
-                    bytes[*offset + 5],
-                    bytes[*offset + 6],
-                    bytes[*offset + 7],
-                ]);
-                let m_bottom = i32::from_be_bytes([
-                    bytes[*offset + 8],
-                    bytes[*offset + 9],
-                    bytes[*offset + 10],
-                    bytes[*offset + 11],
-                ]);
-                let m_right = i32::from_be_bytes([
-                    bytes[*offset + 12],
-                    bytes[*offset + 13],
-                    bytes[*offset + 14],
-                    bytes[*offset + 15],
-                ]);
-                let m_color = bytes[*offset + 16];
-                mask_data = Some(PsdMaskData {
-                    top: m_top,
-                    left: m_left,
-                    bottom: m_bottom,
-                    right: m_right,
-                    default_color: m_color,
-                });
-            }
-            *offset += mask_len;
-        }
-
-        // 2. Layer blending ranges (skip)
-        if *offset + 4 <= extra_end {
-            let ranges_len = u32::from_be_bytes([
-                bytes[*offset],
-                bytes[*offset + 1],
-                bytes[*offset + 2],
-                bytes[*offset + 3],
-            ]) as usize;
-            *offset += 4 + ranges_len;
-        }
-
-        // 3. Layer name (Pascal string padded to 4 bytes)
-        let mut name = String::from("Layer");
-        if *offset < extra_end {
-            let name_len = bytes[*offset] as usize;
-            *offset += 1;
-            if *offset + name_len <= extra_end {
-                name = String::from_utf8_lossy(&bytes[*offset..*offset + name_len]).to_string();
-                *offset += name_len;
-                // Pad to 4 bytes boundary
-                let total_pascal = name_len + 1;
-                let rem = total_pascal % 4;
-                if rem != 0 {
-                    *offset += 4 - rem;
-                }
-            }
-        }
-
-        // 4. Additional layer information blocks (lsct, TySh, etc.)
-        let mut is_group = false;
-        let mut is_group_end = false;
-        let mut text_data = None;
-        let mut effects = Vec::new();
-
-        while *offset + 12 <= extra_end {
-            let sig = &bytes[*offset..*offset + 4];
-            if sig != b"8BIM" && sig != b"8B64" {
-                *offset += 1;
-                continue;
-            }
-            let key = &bytes[*offset + 4..*offset + 8];
-            let block_len = u32::from_be_bytes([
-                bytes[*offset + 8],
-                bytes[*offset + 9],
-                bytes[*offset + 10],
-                bytes[*offset + 11],
-            ]) as usize;
-            *offset += 12;
-
-            let block_end = (*offset + block_len).min(extra_end);
-            let block_slice = &bytes[*offset..block_end];
-
-            match key {
-                b"lsct" => {
-                    // Section divider setting
-                    if block_slice.len() >= 4 {
-                        let divider_type = u32::from_be_bytes([
-                            block_slice[0],
-                            block_slice[1],
-                            block_slice[2],
-                            block_slice[3],
-                        ]);
-                        if divider_type == 1 || divider_type == 2 {
-                            is_group = true;
-                        } else if divider_type == 3 {
-                            is_group_end = true;
-                        }
-                    }
-                }
-                b"TySh" | b"Txt2" => {
-                    // Type tool descriptor
-                    text_data = Some(PsdTextData {
-                        text: name.clone(),
-                        font_name: "Inter".to_string(),
-                        font_size: 36.0,
-                        color: Color::WHITE,
-                    });
-                }
-                b"lrFX" | b"lfx2" => {
-                    effects.push("LayerEffects".to_string());
-                }
-                _ => {}
-            }
-
-            *offset = block_end;
-        }
-
-        *offset = extra_end;
-
-        records.push(PsdLayerRecord {
-            name,
-            top,
-            left,
-            bottom,
-            right,
-            opacity,
-            visible,
-            blend_mode,
-            is_group,
-            is_group_end,
-            text_data,
-            mask_data,
-            effects,
-        });
+impl Cx<'_> {
+    fn lose(&mut self, what: &'static str) {
+        *self.counts.entry(what).or_default() += 1;
     }
 
-    Ok(records)
+    fn layer_key(&mut self, index: usize) -> String {
+        let rec = &self.file.layers()[index];
+        let base = match rec.layer_id() {
+            Some(id) => format!("{}#{id}", self.key),
+            None => format!("{}#{}", self.key, rec.name()),
+        };
+        let n = self.used_keys.entry(base.clone()).or_default();
+        *n += 1;
+        if *n == 1 { base } else { format!("{base}~{n}") }
+    }
+
+    fn flat(&mut self, width: u32, height: u32) {
+        let Ok(img) = self.file.composite_rgba8() else {
+            self.report.add_warning("The document has no layers and its composite could not be read");
+            return;
+        };
+        let key = format!("{}#composite", self.key);
+        if let Some(asset) = ImportedAsset::from_rgba(&key, "Background", img.width, img.height, &img.data) {
+            let mut layer = Layer::new(stable_layer_id(&key), "Background", LayerContent::Image { asset: asset.id });
+            layer.transform.anchor_point = Property::constant(Vec3::new(width as f32 / 2.0, height as f32 / 2.0, 0.0));
+            layer.transform.position = Property::constant(Vec3::new(width as f32 / 2.0, height as f32 / 2.0, 0.0));
+            self.assets.push(asset);
+            self.layers.push(layer);
+            self.report.imported_layers += 1;
+        }
+    }
+
+    fn node(&mut self, node: &LayerNode, parent: Option<LayerId>, parent_visible: bool) {
+        let index = node.index();
+        let Some(rec) = self.file.layers().get(index) else { return };
+        let name = rec.name();
+        let key = self.layer_key(index);
+        let id = stable_layer_id(&key);
+        let visible = parent_visible && rec.is_visible();
+        let blend = self.blend(rec.blend_mode);
+        if rec.clipping != 0 {
+            self.lose("clipping masks ignored (the layer is shown unclipped)");
+        }
+        if rec.block(b"lfx2").is_some() || rec.block(b"lrFX").is_some() {
+            self.lose("layer styles (shadow, stroke, glow, ...) not applied");
+        }
+        if rec.block(b"vmsk").is_some() || rec.block(b"vsms").is_some() {
+            self.lose("vector masks ignored");
+        }
+
+        if node.is_group() {
+            let mut group = Layer::new(id, name, LayerContent::Null);
+            group.parent = parent;
+            group.visible = visible;
+            group.transform.position = Property::constant(Vec3::ZERO);
+            group.transform.anchor_point = Property::constant(Vec3::ZERO);
+            group.transform.opacity_percent = Property::constant(f32::from(rec.opacity) / 2.55);
+            self.layers.push(group);
+            self.report.groups_count += 1;
+            self.report.imported_layers += 1;
+            for child in node.children() {
+                self.node(child, Some(id), visible);
+            }
+            return;
+        }
+
+        let opacity = f32::from(rec.opacity) / 2.55;
+        let fill = f32::from(rec.fill_opacity()) / 255.0;
+        let content = if let Some(tl) = rec.type_layer() {
+            let (c, p, a) = self.text(&name, &tl);
+            Some((c, p, a, opacity * fill))
+        } else if let Some([r, g, b]) = rec.solid_color() {
+            let (w, h) = (self.file.header.width as f32, self.file.header.height as f32);
+            let centre = Vec3::new(w / 2.0, h / 2.0, 0.0);
+            let shape = LayerContent::Shape(ShapeContent {
+                geometry: ShapeGeometry::Rectangle { size: Property::constant(Vec2::new(w, h)) },
+                fill: Some(Fill::Solid(Property::constant(Color::rgba(r as f32, g as f32, b as f32, 1.0)))),
+                stroke: None,
+            });
+            Some((shape, centre, centre, opacity * fill))
+        } else if rec.adjustment().is_some() || is_adjustment(rec) {
+            self.lose("adjustment layers ignored");
+            None
+        } else {
+            // The fill opacity is baked into the pixels.
+            self.pixels(index, &key, &name).map(|(c, p, a)| (c, p, a, opacity))
+        };
+        let Some((content, position, anchor, opacity)) = content else { return };
+        let mut layer = Layer::new(id, name, content);
+        layer.parent = parent;
+        layer.visible = visible;
+        layer.blend_mode = blend;
+        layer.transform.position = Property::constant(position);
+        layer.transform.anchor_point = Property::constant(anchor);
+        layer.transform.opacity_percent = Property::constant(opacity);
+        self.layers.push(layer);
+        self.report.imported_layers += 1;
+    }
+
+    /// The layer's pixels with its user mask and fill opacity applied: (content, position, anchor).
+    fn pixels(&mut self, index: usize, key: &str, name: &str) -> Option<(LayerContent, Vec3, Vec3)> {
+        let layer = self.file.layer(index)?;
+        if layer.record.rect.is_empty() {
+            return None;
+        }
+        let mut img = match layer.rgba8() {
+            Ok(img) => img,
+            Err(e) => {
+                self.report.add_warning(format!("Layer '{name}': pixels not readable ({e})"));
+                return None;
+            }
+        };
+        let mask_enabled = layer.record.layer_mask().is_none_or(|m| !m.disabled());
+        if let (true, Some(Ok(mask))) = (mask_enabled, layer.user_mask()) {
+            apply_mask(&mut img, &mask);
+        }
+        let fill = layer.record.fill_opacity();
+        if fill < 255 {
+            for px in img.data.chunks_exact_mut(4) {
+                px[3] = ((u16::from(px[3]) * u16::from(fill) + 127) / 255) as u8;
+            }
+        }
+        let asset = ImportedAsset::from_rgba(key, name, img.width, img.height, &img.data)?;
+        let (w, h) = (img.width as f32, img.height as f32);
+        let content = LayerContent::Image { asset: asset.id };
+        self.assets.push(asset);
+        Some((content, Vec3::new(img.left as f32 + w / 2.0, img.top as f32 + h / 2.0, 0.0), Vec3::new(w / 2.0, h / 2.0, 0.0)))
+    }
+
+    fn text(&mut self, name: &str, tl: &craft_psd::text::TypeLayer) -> (LayerContent, Vec3, Vec3) {
+        let s = &tl.style;
+        let [xx, xy, yx, yy, tx, ty] = tl.transform;
+        // The font size is stored before the layer's transform scale.
+        let scale = (xx * yy - xy * yx).abs().sqrt().clamp(0.01, 100.0);
+        if xy.abs() > 1e-6 || yx.abs() > 1e-6 {
+            self.lose("rotated or skewed type layers placed without their rotation");
+        }
+        let text = match name.strip_prefix("bind:").map(str::trim) {
+            Some(path) if !path.is_empty() => {
+                self.report.add_binding(name, path);
+                format!("{{{path}}}")
+            }
+            _ => tl.text.clone(),
+        };
+        let mut tc = TextContent { text: Property::constant(text), font_family: family_for(s.font.as_deref()), ..TextContent::default() };
+        if let Some(size) = s.size {
+            tc.font_size = Property::constant((size * scale).clamp(1.0, 1000.0) as f32);
+        }
+        if let Some([r, g, b]) = s.color {
+            tc.color = Property::constant(Color::rgba(r as f32, g as f32, b as f32, 1.0));
+        }
+        tc.alignment = match s.justification {
+            Some(1) => TextAlignment::Right,
+            Some(2) => TextAlignment::Center,
+            _ => TextAlignment::Left,
+        };
+        if s.box_text {
+            self.lose("paragraph text boxes imported as point text");
+        }
+        let anchor = text_origin(&tc);
+        (LayerContent::Text(tc), Vec3::new(tx as f32, ty as f32, 0.0), anchor)
+    }
+
+    fn blend(&mut self, mode: PsdBlend) -> BlendMode {
+        match mode {
+            PsdBlend::Normal | PsdBlend::PassThrough => BlendMode::Normal,
+            PsdBlend::Multiply => BlendMode::Multiply,
+            PsdBlend::Screen => BlendMode::Screen,
+            PsdBlend::Overlay => BlendMode::Overlay,
+            PsdBlend::Darken => BlendMode::Darken,
+            PsdBlend::Lighten => BlendMode::Lighten,
+            PsdBlend::ColorDodge => BlendMode::ColorDodge,
+            PsdBlend::ColorBurn => BlendMode::ColorBurn,
+            PsdBlend::HardLight => BlendMode::HardLight,
+            PsdBlend::SoftLight => BlendMode::SoftLight,
+            PsdBlend::Difference => BlendMode::Difference,
+            PsdBlend::Exclusion => BlendMode::Exclusion,
+            PsdBlend::LinearDodge => BlendMode::Add,
+            PsdBlend::Subtract => BlendMode::Subtract,
+            _ => {
+                self.lose("layers with a blend mode we do not have drawn as Normal");
+                BlendMode::Normal
+            }
+        }
+    }
+}
+
+/// Adjustment layers whose block craft-psd does not decode.
+fn is_adjustment(rec: &craft_psd::LayerRecord) -> bool {
+    const KEYS: [&[u8; 4]; 20] = [
+        b"brit", b"levl", b"curv", b"expA", b"vibA", b"hue ", b"hue2", b"blnc", b"blwh", b"phfl", b"mixr", b"clrL", b"nvrt", b"post", b"thrs",
+        b"grdm", b"selc", b"GdFl", b"PtFl", b"CgEd",
+    ];
+    KEYS.iter().any(|k| rec.block(k).is_some())
+}
+
+/// Multiplies the alpha of `img` by the mask (the mask's default value outside its rectangle).
+fn apply_mask(img: &mut craft_psd::RgbaImage, mask: &craft_psd::GrayImage) {
+    let (w, h) = (i64::from(img.width), i64::from(img.height));
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = (i64::from(img.left) + x - i64::from(mask.left), i64::from(img.top) + y - i64::from(mask.top));
+            let m = if dx >= 0 && dy >= 0 && dx < i64::from(mask.width) && dy < i64::from(mask.height) {
+                mask.data[(dy * i64::from(mask.width) + dx) as usize]
+            } else {
+                mask.default_value
+            };
+            if m < 255 {
+                let a = &mut img.data[((y * w + x) * 4 + 3) as usize];
+                *a = ((u16::from(*a) * u16::from(m) + 127) / 255) as u8;
+            }
+        }
+    }
 }
