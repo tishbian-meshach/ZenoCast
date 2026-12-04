@@ -127,22 +127,10 @@ impl eframe::App for ZenocastHostApp {
     }
 }
 
-/// Initializes explicit Windows AppUserModelID so the Windows Taskbar associates the running
-/// process with Zenocast Studio and displays the embedded application icon properly.
+/// Taskbar identity so Windows shows the Zenocast icon for the running process.
 #[cfg(windows)]
 fn init_windows_app_id() {
-    use std::os::windows::ffi::OsStrExt;
-    let app_id: Vec<u16> = std::ffi::OsStr::new("Zenocast.Studio.App")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    unsafe {
-        #[link(name = "shell32")]
-        extern "system" {
-            fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
-        }
-        let _ = SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
-    }
+    zeno_platform::set_app_user_model_id("Zenocast.Studio.App");
 }
 
 /// Loads the application icon for window decoration and taskbar.

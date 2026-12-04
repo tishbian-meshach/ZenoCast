@@ -227,10 +227,10 @@ fn test_bearer_token_is_enforced() {
     let server = ControlServer::bind("127.0.0.1:0", state).unwrap();
     let addr = server.local_addr();
     assert_eq!(http_request(addr, "GET", "/api/v1/status", None).0, 401);
-    assert_eq!(
-        http_request(addr, "GET", "/api/v1/status?token=s3cret", None).0,
-        200
+    let with_header = format!(
+        "GET /api/v1/status HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer s3cret\r\nConnection: close\r\n\r\n"
     );
+    assert_eq!(raw_status(addr, &with_header), 200);
 }
 
 /// Tests WebSocket RFC 6455 upgrade handshake and real-time push frame encoding.
@@ -273,4 +273,59 @@ fn test_websocket_upgrade_handshake_and_push() {
     let frame_len = stream.read(&mut frame_buf).unwrap();
     assert!(frame_len > 2, "Must receive WebSocket text frame");
     assert_eq!(frame_buf[0], 0x81, "Opcode 0x1 text frame with FIN=1");
+}
+
+/// Raw request helper for the security checks (full control over headers).
+fn raw_status(addr: SocketAddr, request: &str) -> u16 {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    response
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Web pages, DNS-rebinding hosts, form posts and wrong tokens are all refused.
+#[test]
+fn test_api_rejects_browser_rebinding_form_and_bad_token_requests() {
+    let store = Arc::new(DataStore::new());
+    let state = ControlState::new(store).with_auth_token("s3cret");
+    let server = ControlServer::bind("127.0.0.1:0", state.clone()).unwrap();
+    let addr = server.local_addr();
+    let ok_head = format!("Host: {addr}\r\nAuthorization: Bearer s3cret\r\n");
+
+    // Baseline: a local tool with the token is accepted.
+    assert_eq!(
+        raw_status(addr, &format!("GET /api/v1/status HTTP/1.1\r\n{ok_head}Connection: close\r\n\r\n")),
+        200
+    );
+    // A page on another site (fetch with no-cors still sends Origin / Sec-Fetch-Site).
+    assert_eq!(
+        raw_status(addr, &format!("POST /api/v1/stream/start HTTP/1.1\r\n{ok_head}Origin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: 0\r\n\r\n")),
+        403
+    );
+    assert_eq!(
+        raw_status(addr, &format!("GET /api/v1/status HTTP/1.1\r\n{ok_head}Sec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n")),
+        403
+    );
+    // DNS rebinding: attacker hostname resolving to 127.0.0.1.
+    assert_eq!(
+        raw_status(addr, &format!("GET /api/v1/status HTTP/1.1\r\nHost: evil.example:{}\r\nAuthorization: Bearer s3cret\r\nConnection: close\r\n\r\n", addr.port())),
+        403
+    );
+    // Form-encoded POST (what a cross-site form could send).
+    assert_eq!(
+        raw_status(addr, &format!("POST /api/v1/stream/start HTTP/1.1\r\n{ok_head}Content-Type: text/plain\r\nContent-Length: 0\r\n\r\n")),
+        415
+    );
+    // Missing or wrong token; a query-string token is not accepted.
+    assert_eq!(
+        raw_status(addr, &format!("GET /api/v1/status?token=s3cret HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")),
+        401
+    );
+    assert!(state.drain_commands().is_empty(), "no rejected request may queue a command");
 }

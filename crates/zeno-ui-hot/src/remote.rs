@@ -14,6 +14,17 @@ impl ZenocastApp {
         if !self.prefs.remote_api_enabled {
             return;
         }
+        let licensed = match self.license_client.get_state(zeno_license::now_secs()) {
+            zeno_license::LicenseState::Valid { certificate }
+            | zeno_license::LicenseState::GracePeriod { certificate, .. } => {
+                certificate.has_feature(zeno_license::features::FEATURE_CONTROL_API)
+            }
+            zeno_license::LicenseState::Restricted { .. } => false,
+        };
+        if !licensed {
+            tracing::info!("Remote control API needs an active license with the Control API");
+            return;
+        }
         let state = ControlState {
             store: self.data_store.clone(),
             ..(*self.control_state).clone()

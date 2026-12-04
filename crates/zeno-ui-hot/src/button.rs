@@ -1,4 +1,4 @@
-//! Unified Button component for Zenocast broadcast UI (Build Spec v1.8 Section 2).
+//! Unified Button component for the Zenocast UI.
 //!
 //! Provides strict hierarchy, variants, states, toggle active indicators,
 //! and accessibility focus rings according to broadcast design tokens.

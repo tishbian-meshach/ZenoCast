@@ -4,7 +4,13 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Ed25519 offline license verification, seat tracking, and anti-tamper protections for Zenocast."
+description = "License verification (Ed25519), activation and heartbeat client for Zenocast."
+
+[features]
+default = []
+# Vendor-side signing: an in-memory license authority and the `zenocast-license` tool.
+# Never enable for builds that ship to customers.
+issuer = ["dep:rand_core", "ed25519-dalek/rand_core"]
 
 [dependencies]
 serde = { workspace = true }
@@ -12,6 +18,18 @@ serde_json = { workspace = true }
 uuid = { workspace = true }
 parking_lot = { workspace = true }
 sha2 = "0.10"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+ureq = { version = "3", features = ["json"] }
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }
+
+[dev-dependencies]
+zeno-license = { path = ".", features = ["issuer"] }
+tempfile = { workspace = true }
+
+[[bin]]
+name = "zenocast-license"
+path = "src/bin/zenocast-license.rs"
+required-features = ["issuer"]
 
 [[test]]
 name = "licensing_test"

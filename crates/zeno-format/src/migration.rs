@@ -25,14 +25,3 @@ pub fn migrate_scene(
         from_version
     )))
 }
-
-/// Migration from version 1 to 2 (template for future migrations).
-#[allow(dead_code)]
-fn migrate_v1_to_v2(scene: &mut serde_json::Value) -> Result<u32, FormatError> {
-    if let Some(obj) = scene.as_object_mut() {
-        if !obj.contains_key("lifecycle") {
-            obj.insert("lifecycle".to_string(), serde_json::Value::Null);
-        }
-    }
-    Ok(2)
-}

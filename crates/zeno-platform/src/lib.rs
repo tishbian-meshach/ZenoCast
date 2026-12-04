@@ -35,3 +35,22 @@ pub use types::{
 
 /// `true` when OS-level screen, window and camera capture is available on this build.
 pub const NATIVE_CAPTURE: bool = cfg!(windows);
+
+/// Sets the Windows taskbar identity so the running app groups with its shortcut and icon.
+#[cfg(windows)]
+pub fn set_app_user_model_id(id: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = std::ffi::OsStr::new(id)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    }
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call; the function
+    // copies it.
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(wide.as_ptr());
+    }
+}

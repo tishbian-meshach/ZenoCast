@@ -115,7 +115,8 @@ The complete serialized `zeno_engine::Composition` scene graph:
 - `Image`: Embedded PNG / JPEG textures.
 - `Model3D`: Binary glTF 2.0 (`.glb`) with metallic/roughness PBR materials, analytical normals, and continuous rotation.
 - `Particle`: GPU-accelerated particle emitters with configurable birth rate, speed, spread, lifetime, and gravity.
-- `Browser`: Off-screen web page or HTML5 animated overlay.
+- `Browser`: reserved in the format; not rendered yet (the studio shows a "not supported"
+  slate for browser sources).
 
 ---
 

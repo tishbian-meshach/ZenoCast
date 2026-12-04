@@ -18,7 +18,7 @@ pub struct UserPreferences {
     pub remote_api_enabled: bool,
     /// Port for the remote control API (bound to 127.0.0.1).
     pub remote_api_port: u16,
-    /// Optional bearer token required by the remote control API.
+    /// Bearer token required by the remote control API (generated on first run).
     pub remote_api_token: String,
     /// Project reopened on launch.
     pub last_project: Option<PathBuf>,
@@ -56,6 +56,14 @@ pub fn user_preferences_path() -> PathBuf {
     PathBuf::from(".zenocast_preferences.json")
 }
 
+/// Folder holding preferences, the license activation and autosaves.
+pub fn config_dir() -> PathBuf {
+    user_preferences_path()
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// Folder holding the crash-recovery autosave.
 pub fn autosave_dir() -> PathBuf {
     user_preferences_path()
@@ -65,25 +73,87 @@ pub fn autosave_dir() -> PathBuf {
 }
 
 impl UserPreferences {
-    /// Loads preferences from disk, returning Default if file does not exist or fails to parse.
+    /// Loads preferences from disk (defaults when missing or unreadable), fills in the
+    /// stream key from the OS credential store and makes sure an API token exists.
     pub fn load() -> Self {
         let path = user_preferences_path();
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            if let Ok(prefs) = serde_json::from_str::<UserPreferences>(&content) {
-                return prefs;
+        let mut prefs = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|c| serde_json::from_str::<UserPreferences>(&c).ok())
+            .unwrap_or_default();
+        let mut resave = false;
+        if prefs.remote_api_token.trim().is_empty() {
+            prefs.remote_api_token = generate_token();
+            resave = true;
+        }
+        if cfg!(windows) {
+            if prefs.stream_key.is_empty() {
+                prefs.stream_key = PlatformCredentialManager::get_credential(STREAM_KEY_TARGET)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+            } else {
+                resave = true; // move a key stored by an older version into the vault
             }
         }
-        Self::default()
+        if resave {
+            prefs.save();
+        }
+        prefs
     }
 
-    /// Persists preferences to disk.
+    /// Persists preferences. The file is owner-only; on Windows the stream key goes to the
+    /// Credential Manager instead of the file.
     pub fn save(&self) {
-        let path = user_preferences_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        let mut on_disk = self.clone();
+        if cfg!(windows) {
+            let stored = if self.stream_key.is_empty() {
+                PlatformCredentialManager::delete_credential(STREAM_KEY_TARGET).map(|_| ())
+            } else {
+                PlatformCredentialManager::set_credential(
+                    STREAM_KEY_TARGET,
+                    "zenocast",
+                    &self.stream_key,
+                )
+            };
+            match stored {
+                Ok(()) => on_disk.stream_key.clear(),
+                Err(e) => tracing::warn!("Stream key kept in preferences file: {e}"),
+            }
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(&path, json);
+        match serde_json::to_vec_pretty(&on_disk) {
+            Ok(json) => {
+                if let Err(e) = write_private_file(&user_preferences_path(), &json) {
+                    tracing::warn!("Could not save preferences: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("Could not serialise preferences: {e}"),
         }
     }
+}
+
+/// Credential Manager entry holding the stream key (Windows).
+const STREAM_KEY_TARGET: &str = "Zenocast/stream_key";
+
+use zeno_platform::PlatformCredentialManager;
+
+/// 256-bit random token for the remote control API.
+pub fn generate_token() -> String {
+    let a = uuid::Uuid::new_v4().simple().to_string();
+    let b = uuid::Uuid::new_v4().simple().to_string();
+    format!("{a}{b}")
+}
+
+/// Writes `data` so only the current user can read it (0600 file in a 0700 folder on
+/// Unix; the per-user profile folder on Windows), replacing the file atomically.
+pub fn write_private_file(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    zeno_license::write_private(path, data)
 }

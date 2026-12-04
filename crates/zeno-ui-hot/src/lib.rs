@@ -50,6 +50,7 @@ pub fn get_reload_indicator() -> Option<String> {
 }
 
 /// Marks that a hot reload has just occurred and records the current local timestamp.
+#[allow(unsafe_code)] // stable symbol name for the hot-reload host (dev builds)
 #[no_mangle]
 pub fn mark_reloaded() {
     let now = std::time::SystemTime::now()
@@ -68,6 +69,7 @@ pub fn mark_reloaded() {
 }
 
 /// Primary hot-reloadable entry point called once per frame by the static host.
+#[allow(unsafe_code)] // stable symbol name for the hot-reload host (dev builds)
 #[no_mangle]
 pub fn draw_frame(ctx: &egui::Context, state: &mut AppState) {
     state.draw_ui(ctx);
@@ -166,7 +168,7 @@ mod tests {
                 );
             }
 
-            // Check 2: No gradient APIs allowed anywhere per Section 12
+            // Check 2: flat surfaces only (no gradient APIs)
             assert!(
                 !content.to_lowercase().contains("gradient"),
                 "File '{}' mentions gradients! Broadcast specification strictly forbids gradients.",
@@ -213,7 +215,7 @@ mod tests {
     #[test]
     fn test_autosave_and_crash_recovery() {
         let temp = tempdir().unwrap();
-        let mut autosaver = Autosaver::new(temp.path());
+        let mut autosaver = Autosaver::new(temp.path()).with_interval(std::time::Duration::ZERO);
 
         assert!(Autosaver::check_crash_recovery(temp.path()).is_none());
 
@@ -222,12 +224,7 @@ mod tests {
             ..Default::default()
         };
 
-        // Exercise autosaver
-        let _ = autosaver.check_and_save(&mut project);
-
-        // Simulate save
-        let recovery_path = temp.path().join(".autosave.arxproj");
-        project.save_to_file(&recovery_path).unwrap();
+        assert!(autosaver.check_and_save(&mut project), "autosave must be written");
 
         let recovery = Autosaver::check_crash_recovery(temp.path());
         assert!(recovery.is_some());

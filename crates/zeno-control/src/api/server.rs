@@ -5,10 +5,16 @@
 //! executes through the same code paths as the UI. The studio publishes its real state
 //! (active scene, scene list, streaming/recording) back into [`ControlState`] so status
 //! endpoints and WebSocket events always reflect what is actually on air.
+//!
+//! Security: the server listens on loopback only and is meant for local tools (Stream Deck,
+//! Companion, scripts), not web pages. It rejects requests that carry browser markers
+//! (`Origin`, `Sec-Fetch-Site`), sends no CORS headers, accepts only a loopback `Host`
+//! (DNS rebinding), requires a JSON content type on POST (no form/no-cors posts), compares
+//! the bearer token in constant time, and caps connections.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -22,6 +28,10 @@ use crate::api::websocket::{compute_accept_key, encode_text_frame};
 
 /// Maximum accepted request size (headers + body).
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// Concurrent HTTP connections being served.
+const MAX_CONNECTIONS: usize = 32;
+/// Connected WebSocket clients.
+const MAX_WS_CLIENTS: usize = 16;
 
 /// A studio action requested through the API.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,8 +89,8 @@ impl ControlState {
         }
     }
 
-    /// Requires `Authorization: Bearer <token>` (or `?token=`) on every request.
-    /// An empty token disables authentication.
+    /// Requires `Authorization: Bearer <token>` on every request.
+    /// An empty token disables authentication (tests only; the studio always sets one).
     pub fn with_auth_token(mut self, token: impl Into<String>) -> Self {
         let token = token.into();
         self.auth_token = (!token.trim().is_empty()).then_some(token);
@@ -119,8 +129,12 @@ impl ControlState {
     pub fn broadcast_ws(&self, event_name: &str, data: serde_json::Value) {
         let msg = json!({ "event": event_name, "data": data }).to_string();
         let frame = encode_text_frame(&msg);
-        let mut clients = self.ws_clients.write();
+        // Write outside the lock so a slow client cannot stall the studio thread.
+        let mut clients = std::mem::take(&mut *self.ws_clients.write());
         clients.retain_mut(|stream| stream.write_all(&frame).is_ok());
+        let mut shared = self.ws_clients.write();
+        clients.append(&mut shared);
+        *shared = clients;
     }
 }
 
@@ -142,6 +156,8 @@ impl ControlServer {
 
         let shutdown_clone = shutdown.clone();
         let state_clone = state.clone();
+        let active = Arc::new(AtomicUsize::new(0));
+        let port = local_addr.port();
         let thread_handle =
             thread::Builder::new()
                 .name("zc-control-api".into())
@@ -151,11 +167,24 @@ impl ControlServer {
                         match listener.accept() {
                             Ok((stream, client_addr)) => {
                                 debug!("Control connection from {}", client_addr);
+                                if !client_addr.ip().is_loopback()
+                                    || active.load(Ordering::Relaxed) >= MAX_CONNECTIONS
+                                {
+                                    continue; // dropped
+                                }
                                 let _ = stream.set_nonblocking(false);
                                 let s_state = state_clone.clone();
-                                let _ = thread::Builder::new()
+                                let counter = active.clone();
+                                counter.fetch_add(1, Ordering::Relaxed);
+                                let spawned = thread::Builder::new()
                                     .name("zc-control-conn".into())
-                                    .spawn(move || handle_connection(stream, s_state));
+                                    .spawn(move || {
+                                        handle_connection(stream, s_state, port);
+                                        counter.fetch_sub(1, Ordering::Relaxed);
+                                    });
+                                if spawned.is_err() {
+                                    active.fetch_sub(1, Ordering::Relaxed);
+                                }
                             }
                             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                                 thread::sleep(Duration::from_millis(10));
@@ -318,43 +347,81 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Why a request is refused before routing, if it is.
+fn reject_reason(req: &Request, state: &ControlState, port: u16) -> Option<(u16, &'static str)> {
+    // Web pages: browsers always mark their requests; local tools do not.
+    if req.header("origin").is_some()
+        || req
+            .header("sec-fetch-site")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("none"))
+    {
+        return Some((403, "Browser requests are not allowed"));
+    }
+    // DNS rebinding: the Host must be the loopback address we listen on.
+    let host_ok = req.header("host").is_some_and(|h| {
+        let h = h.to_ascii_lowercase();
+        [
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+        ]
+        .contains(&h)
+    });
+    if !host_ok {
+        return Some((403, "Invalid Host"));
+    }
+    if req.method == "POST"
+        && !req
+            .header("content-type")
+            .is_some_and(|c| c.to_ascii_lowercase().starts_with("application/json"))
+    {
+        return Some((415, "Content-Type must be application/json"));
+    }
+    if let Some(expected) = &state.auth_token {
+        let bearer = req
+            .header("authorization")
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .unwrap_or("");
+        if !constant_time_eq(bearer.as_bytes(), expected.as_bytes()) {
+            return Some((401, "Unauthorized"));
+        }
+    }
+    None
+}
+
+/// Compares secrets without leaking the position of the first difference.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 /// Handles a single HTTP request or WebSocket upgrade.
-fn handle_connection(mut stream: TcpStream, state: ControlState) {
+fn handle_connection(mut stream: TcpStream, state: ControlState, port: u16) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let Some(req) = read_request(&mut stream) else {
         return;
     };
 
-    if req.method == "OPTIONS" {
-        let _ = stream.write_all(
-            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\
-              Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-              Access-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\n\r\n",
-        );
+    if let Some((code, msg)) = reject_reason(&req, &state, port) {
+        send_json_response(&mut stream, code, &json!({ "error": msg }));
         return;
     }
 
-    if let Some(expected) = &state.auth_token {
-        let bearer = req
-            .header("authorization")
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim);
-        let ok = bearer == Some(expected.as_str())
-            || req.query_param("token").as_deref() == Some(expected.as_str());
-        if !ok {
-            send_json_response(&mut stream, 401, &json!({ "error": "Unauthorized" }));
+    if let Some(key) = req.header("sec-websocket-key") {
+        if state.ws_clients.read().len() >= MAX_WS_CLIENTS {
+            send_json_response(&mut stream, 503, &json!({ "error": "Too many clients" }));
             return;
         }
-    }
-
-    if let Some(key) = req.header("sec-websocket-key") {
         let handshake = format!(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
             compute_accept_key(key)
         );
         if stream.write_all(handshake.as_bytes()).is_ok() {
             let _ = stream.set_read_timeout(None);
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
             state.ws_clients.write().push(stream);
         }
         return;
@@ -497,18 +564,21 @@ fn queue(state: &ControlState, cmd: ControlCommand) -> (u16, serde_json::Value) 
     (200, json!({ "status": "queued", "command": label }))
 }
 
-/// Writes a JSON response with CORS headers.
+/// Writes a JSON response (no CORS headers: web pages are not clients).
 fn send_json_response(stream: &mut TcpStream, status_code: u16, body: &serde_json::Value) {
     let body_bytes = body.to_string().into_bytes();
     let status_line = match status_code {
         200 => "HTTP/1.1 200 OK",
         400 => "HTTP/1.1 400 Bad Request",
         401 => "HTTP/1.1 401 Unauthorized",
+        403 => "HTTP/1.1 403 Forbidden",
         404 => "HTTP/1.1 404 Not Found",
+        415 => "HTTP/1.1 415 Unsupported Media Type",
+        503 => "HTTP/1.1 503 Service Unavailable",
         _ => "HTTP/1.1 500 Internal Server Error",
     };
     let head = format!(
-        "{}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "{}\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         status_line,
         body_bytes.len()
     );

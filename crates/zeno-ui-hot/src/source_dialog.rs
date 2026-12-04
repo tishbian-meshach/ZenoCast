@@ -1,7 +1,4 @@
-//! Modal type picker and properties configuration dialog for sources.
-//!
-//! Strictly adheres to Section 7 & 12 broadcast design system:
-//! flat surfaces, pure flat styling, zero color literals outside `theme.rs`.
+//! Modal type picker and properties dialog for sources.
 
 use egui::{vec2, Align2, Window};
 
@@ -99,6 +96,8 @@ pub fn load_media_thumbnail(file_path: &str) -> Option<(u32, u32, Vec<u8>)> {
                     "-y",
                     "-ss",
                     "00:00:00",
+                    "-protocol_whitelist",
+                    "file",
                     "-i",
                     file_path,
                     "-vframes",
@@ -779,7 +778,7 @@ impl SourceDialogState {
                                             }
                                             first_cam.name.clone()
                                         } else {
-                                            "Virtual Broadcast Camera (Simulation)".into()
+                                            "No camera found".into()
                                         }
                                     } else {
                                         self.camera_device.clone()
@@ -809,7 +808,7 @@ impl SourceDialogState {
                                 if cameras.is_empty() {
                                     ui.colored_label(
                                         AMBER_WARN,
-                                        "No physical cameras detected. Virtual broadcast simulation will be used.",
+                                        "No camera detected. Connect one, or the source shows a \"No camera\" slate until you do.",
                                     );
                                 } else if let Some(selected_cam) =
                                     cameras.iter().find(|c| c.name == self.camera_device)

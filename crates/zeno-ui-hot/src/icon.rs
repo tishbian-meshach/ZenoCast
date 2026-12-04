@@ -1,6 +1,6 @@
 //! Lucide icon rendering engine powered by prebuilt `icondata` and vector rasterization for Zenocast.
 //!
-//! Visual specifications (Build Spec v1.0 Section 12, v1.4 Section 3, v1.8 Section 1):
+//! Visual rules:
 //! - Authentic Lucide icon set provided via the `icondata` crate.
 //! - High-resolution vector rasterization via `resvg`/`tiny_skia` into GPU textures.
 //! - Dynamic GPU tinting using theme tokens (`TEXT`, `TEXT_MUTED`, `ACCENT`, etc.) with zero per-frame CPU overhead.
@@ -365,7 +365,7 @@ impl IconButton {
     }
 }
 
-/// Pure geometric calculation for tooltip placement relative to a trigger control (Build Spec v1.8 Section 3).
+/// Pure geometric calculation for tooltip placement relative to a trigger control.
 ///
 /// Features:
 /// - Places tooltip directly below trigger with a 4px gap, avoiding trigger occlusion.
@@ -391,7 +391,7 @@ pub fn compute_tooltip_position(
     pos2(x, y)
 }
 
-/// Positions and renders a tooltip cleanly relative to the trigger control (Build Spec v1.8 Section 3).
+/// Positions and renders a tooltip cleanly relative to the trigger control.
 ///
 /// Features:
 /// - Places tooltip directly below trigger with a 4px gap, avoiding trigger occlusion.

@@ -93,7 +93,7 @@ Complete keyboard shortcut reference for Zenocast Studio, modeled on OBS Studio 
 
 ## 6. Per-Scene and Per-Source Hotkeys
 
-Zenocast provides full OBS parity for assigning dedicated hotkeys to individual scenes and sources:
+Zenocast lets you assign dedicated hotkeys to individual scenes and sources:
 
 - **Per-Scene Hotkeys**: Right-click any scene in the Scenes panel or select **Hotkeys** in Scene Properties to assign:
   - **Switch to Scene**: Instantly switches to this scene when pressed.

@@ -1,14 +1,14 @@
 //! Spreadsheet synchronization engine with change detection, source tagging,
 //! locked file resilience, and data store population.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 use tracing::{debug, warn};
 
 use crate::error::SheetError;
 use crate::sheet::model::{CellTarget, SheetCoordinate, SheetLink, SheetLinkStatus, VariableKind};
-use crate::sheet::reader::{SpreadsheetReader, SpreadsheetTable};
+use crate::sheet::reader::SpreadsheetReader;
 use crate::store::DataStore;
 use crate::value::DataValue;
 
@@ -16,7 +16,6 @@ use crate::value::DataValue;
 #[derive(Debug, Default)]
 pub struct SheetSyncEngine {
     links: Vec<SheetLink>,
-    mock_registry: HashMap<String, SpreadsheetTable>,
     locked_paths: HashSet<String>,
 }
 
@@ -46,11 +45,6 @@ impl SheetSyncEngine {
     /// Returns a mutable slice of active links.
     pub fn links_mut(&mut self) -> &mut [SheetLink] {
         &mut self.links
-    }
-
-    /// Registers a mock table for offline testing of Google Sheets IDs or published CSV URLs.
-    pub fn register_mock_table(&mut self, id_or_url: impl Into<String>, table: SpreadsheetTable) {
-        self.mock_registry.insert(id_or_url.into(), table);
     }
 
     /// Checks if a path is marked "Locked to Sheet" (blocking manual operator edits).
@@ -86,7 +80,6 @@ impl SheetSyncEngine {
         let read_res = SpreadsheetReader::read_source(
             &link.source,
             Some(&link.sheet_name),
-            Some(&self.mock_registry),
         );
 
         let table = match read_res {

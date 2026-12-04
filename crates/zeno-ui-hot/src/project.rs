@@ -573,17 +573,34 @@ impl Autosaver {
         }
     }
 
-    /// Performs an autosave check every 30 seconds.
+    /// Changes the autosave interval (tests).
+    pub fn with_interval(mut self, interval: Duration) -> Self {
+        self.interval = interval;
+        self
+    }
+
+    /// Saves the project every 30 seconds; returns `true` when an autosave was written.
     pub fn check_and_save(&mut self, project: &mut Project) -> bool {
-        if self.last_save.elapsed() >= self.interval {
-            if let Some(dir) = self.autosave_path.parent() {
-                let _ = fs::create_dir_all(dir);
-            }
-            let _ = project.save_to_file(&self.autosave_path);
-            self.last_save = Instant::now();
-            return true;
+        if self.last_save.elapsed() < self.interval {
+            return false;
         }
-        false
+        self.last_save = Instant::now();
+        let result = match self.autosave_path.parent() {
+            Some(dir) => fs::create_dir_all(dir).map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+        .and_then(|_| {
+            project
+                .save_to_file(&self.autosave_path)
+                .map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("Autosave failed: {e}");
+                false
+            }
+        }
     }
 
     /// Checks if a previous crash recovery file is present on disk.

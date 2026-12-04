@@ -580,10 +580,13 @@ impl ZenoRenderer {
         let buffer_slice = staging_buffer.slice(..);
         let (sender, receiver) = std::sync::mpsc::channel();
         buffer_slice.map_async(wgpu::MapMode::Read, move |res| {
-            sender.send(res).unwrap();
+            let _ = sender.send(res);
         });
         device.poll(wgpu::Maintain::Wait);
-        receiver.recv().unwrap().expect("map staging buffer");
+        if !matches!(receiver.recv(), Ok(Ok(()))) {
+            // Device lost or mapping failed: return a blank frame rather than crash.
+            return image::RgbaImage::new(width, height);
+        }
 
         let data = buffer_slice.get_mapped_range();
         let mut image_bytes = Vec::with_capacity((width * height * 4) as usize);

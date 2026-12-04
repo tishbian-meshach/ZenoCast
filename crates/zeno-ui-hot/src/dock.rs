@@ -1667,7 +1667,7 @@ impl<'a> StudioTabViewer<'a> {
                     *self.trigger_open_edit_source = Some(src_id.clone());
                 }
 
-                // Context menu with full OBS parity
+                // Source context menu
                 row_sense.context_menu(|ui| {
                     let canvas_w = (self.project.settings.video.base_width as f32).max(1.0);
                     let canvas_h = (self.project.settings.video.base_height as f32).max(1.0);
@@ -1811,7 +1811,7 @@ impl<'a> StudioTabViewer<'a> {
             }
         }
 
-        // Section 2.2: Clicking empty space below source rows deselects (guarding transform controls)
+        // Clicking empty space below source rows deselects (guarding transform controls)
         if scroll_output.inner_rect.is_positive() && ui.input(|i| i.pointer.primary_clicked()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 let on_row = row_rects.iter().any(|r| r.contains(pos));
@@ -1920,7 +1920,7 @@ impl<'a> StudioTabViewer<'a> {
         egui::ScrollArea::vertical().show(ui, |ui| {
             crate::theme::section_label(ui, "Transition");
             ui.add_space(4.0);
-            let kinds = ["Cut", "Fade", "Dip to Black", "Slide", "Wipe"];
+            let kinds = ["Cut", "Fade", "Dip to Black", "Slide", "Wipe", "Zoom"];
             let w = (ui.available_width() - 6.0) / 2.0;
             for row in kinds.chunks(2) {
                 ui.horizontal(|ui| {

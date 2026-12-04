@@ -60,6 +60,10 @@ impl Decoder {
                         "-re",
                         "-stream_loop",
                         if looping { "-1" } else { "0" },
+                        // Local files only: a project must not make FFmpeg fetch URLs
+                        // or read other files through playlists / concat.
+                        "-protocol_whitelist",
+                        "file",
                         "-i",
                         &path,
                         "-an",

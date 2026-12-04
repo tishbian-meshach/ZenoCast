@@ -30,8 +30,6 @@ pub struct AudioSettings {
     pub sample_rate: u32,
     pub channels: u32,
     pub bitrate_kbps: u32,
-    pub mic_device: Option<String>,
-    pub desktop_device: Option<String>,
 }
 
 impl Default for AudioSettings {
@@ -40,8 +38,6 @@ impl Default for AudioSettings {
             sample_rate: 48000,
             channels: 2,
             bitrate_kbps: 160,
-            mic_device: None,
-            desktop_device: None,
         }
     }
 }
@@ -88,22 +84,6 @@ pub struct HotkeySettings {
     /// Comprehensive registry containing custom overrides, global flags, and per-item bindings.
     #[serde(default)]
     pub registry: HotkeyRegistry,
-
-    // Legacy fields preserved for serialization backward-compatibility
-    #[serde(default)]
-    pub cut_transition: String,
-    #[serde(default)]
-    pub auto_transition: String,
-    #[serde(default)]
-    pub start_streaming: String,
-    #[serde(default)]
-    pub stop_streaming: String,
-    #[serde(default)]
-    pub start_recording: String,
-    #[serde(default)]
-    pub stop_recording: String,
-    #[serde(default)]
-    pub mute_master: String,
 }
 
 /// Root studio settings collection.

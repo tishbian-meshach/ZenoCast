@@ -6,8 +6,6 @@
 //! 3. Optimal resolution (1080p60 vs 720p60) and bitrate recommendation.
 //! 4. Primary streaming destination configuration (YouTube Live, Twitch, Kick, RTMP/SRT).
 //! 5. Remote software update verification and semver auditing.
-//!
-//! Visual styling adheres strictly to Section 7 & 12 design tokens.
 
 use egui::{vec2, Align, Context, Layout, RichText, Sense, Stroke, Window};
 use serde::{Deserialize, Serialize};
@@ -96,14 +94,6 @@ impl HardwareInventory {
                 max_fps: c.formats.first().map(|f| f.frame_rate).unwrap_or(60.0),
             });
         }
-        if cameras.is_empty() {
-            cameras.push(CameraDevice {
-                name: "Simulated Caster Webcam (HD)".into(),
-                max_width: 1920,
-                max_height: 1080,
-                max_fps: 60.0,
-            });
-        }
 
         // 3. Audio Microphones and Speakers
         let (inputs, outputs) = enumerate_audio_devices();
@@ -116,14 +106,6 @@ impl HardwareInventory {
                 channels: mic.channels,
             });
         }
-        if microphones.is_empty() {
-            microphones.push(AudioDevice {
-                name: "Studio XLR / USB Microphone".into(),
-                is_default: true,
-                sample_rate_hz: 48000,
-                channels: 2,
-            });
-        }
 
         let mut speakers = Vec::new();
         for spk in outputs {
@@ -132,14 +114,6 @@ impl HardwareInventory {
                 is_default: spk.is_default,
                 sample_rate_hz: spk.default_sample_rate,
                 channels: spk.channels,
-            });
-        }
-        if speakers.is_empty() {
-            speakers.push(AudioDevice {
-                name: "Studio Headphones / Monitoring Output".into(),
-                is_default: true,
-                sample_rate_hz: 48000,
-                channels: 2,
             });
         }
 
@@ -378,12 +352,6 @@ impl FirstRunWizard {
         settings.output.video_bitrate_kbps = self.recommendation.video_bitrate_kbps;
 
         settings.audio.bitrate_kbps = self.recommendation.audio_bitrate_kbps;
-        if let Some(mic) = self.inventory.microphones.first() {
-            settings.audio.mic_device = Some(mic.name.clone());
-        }
-        if let Some(spk) = self.inventory.speakers.first() {
-            settings.audio.desktop_device = Some(spk.name.clone());
-        }
 
         settings.output.stream_service = self.destination.service_name.clone();
         settings.output.stream_url = self.destination.server_url.clone();

@@ -42,6 +42,10 @@ impl ScriptRuntime {
         engine.set_max_call_levels(32);
         engine.set_max_string_size(4096);
         engine.set_max_array_size(1024);
+        engine.set_max_map_size(1024);
+        engine.set_max_expr_depths(64, 32);
+        // Expressions come from project files: no `import` of scripts from disk.
+        engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
 
         // 2. Register motion-graphics built-ins
         engine.register_fn(
@@ -147,6 +151,9 @@ impl ScriptRuntime {
             .map_err(|e| ScriptError::CompileError(e.to_string()))?;
 
         let mut cache = self.ast_cache.write();
+        if cache.len() >= 4096 {
+            cache.clear(); // bounded: projects with many generated expressions re-parse
+        }
         cache.insert(trimmed.to_string(), ast.clone());
         Ok(ast)
     }

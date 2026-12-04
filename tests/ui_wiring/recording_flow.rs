@@ -22,6 +22,8 @@ pub fn test_start_stop_local_recording_creates_valid_file_on_disk() {
     let ctx = egui::Context::default();
 
     let mut app = ZenocastApp::new_headless();
+    // Recording and streaming need a license; tests use a throwaway authority.
+    app.license_client = std::sync::Arc::new(zeno_license::LicenseClient::new_mock_valid());
     app.project.settings.output.record_directory = temp_dir.path().to_string_lossy().into();
     app.project.settings.output.encoder_kind = "libx264".into();
     app.project.settings.video.output_width = 640;

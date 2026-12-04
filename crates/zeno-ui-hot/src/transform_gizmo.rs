@@ -1,7 +1,7 @@
 //! Shared interactive on-canvas transform gizmo component.
 //!
 //! Reused across Live Studio Preview Canvas and Overlay Editor Canvas.
-//! Implements Section 4 of UX & Completeness Pass (v1.2):
+//! Behaviour:
 //! - Selection bounding box with 8 resize handles + rotate handle
 //! - Body dragging (position)
 //! - Corner scaling (Shift = preserve aspect, Alt = scale from center)
@@ -377,7 +377,7 @@ impl TransformGizmoState {
             if let Some(orig_pos) = drag_origin {
                 let orig_log = screen_to_logical(orig_pos);
 
-                // Section 2.4: Disambiguate handle drag from body/multi-select
+                // Disambiguate handle drag from body/multi-select
                 if let (Some(ref item), Some(handle)) =
                     (&primary_item_opt, test_primary_handle(orig_pos))
                 {
@@ -730,7 +730,7 @@ impl TransformGizmoState {
             }
         }
 
-        // 8. Modifier hint badge while dragging (Section 2.5)
+        // 8. Modifier hint badge while dragging
         if let Some(ref drag) = self.active_drag {
             let hint_text = match drag.handle {
                 GizmoHandle::Rotate => {
@@ -786,7 +786,7 @@ impl TransformGizmoState {
             painter.galley(badge_pos + pad, galley, TEXT);
         }
 
-        // 8. Modifier hint badge while dragging (Section 2.5)
+        // 8. Modifier hint badge while dragging
         if let Some(ref drag) = self.active_drag {
             let hint_text = match drag.handle {
                 GizmoHandle::Rotate => {

@@ -39,6 +39,8 @@ image = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Test fixtures activate a throwaway license (never enabled in the shipped app).
+zeno-license = { path = "../zeno-license", features = ["issuer"] }
 pollster = { workspace = true }
 
 [[test]]

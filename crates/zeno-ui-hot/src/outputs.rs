@@ -154,9 +154,30 @@ pub struct StudioOutputs {
     finishing: Vec<(OutputKind, OutputSession)>,
     readback: Option<FrameReadback>,
     last_recording: Option<PathBuf>,
+    /// Text burned into every output frame (Trial licenses), rasterised once.
+    watermark: Option<(String, zeno_engine::render::fonts::TextBitmap)>,
 }
 
 impl StudioOutputs {
+    /// Sets (or clears) the watermark burned into recorded and streamed frames.
+    pub fn set_watermark(&mut self, text: Option<&str>) {
+        match text {
+            None => self.watermark = None,
+            Some(t) if self.watermark.as_ref().is_some_and(|(w, _)| w == t) => {}
+            Some(t) => {
+                let style = zeno_engine::render::fonts::TextStyle {
+                    family: "Inter Display Bold",
+                    weight: 700,
+                    size_px: 30.0,
+                    color: [1.0, 1.0, 1.0, 0.8],
+                    ..Default::default()
+                };
+                let bmp = zeno_engine::render::fonts::rasterize_block(t, &style);
+                self.watermark = Some((t.to_string(), bmp));
+            }
+        }
+    }
+
     fn config(settings: &StudioSettings, target: OutputTarget, dims: (u32, u32)) -> SessionConfig {
         SessionConfig {
             target,
@@ -314,7 +335,12 @@ impl StudioOutputs {
             }
             if let Some(rb) = self.readback.as_mut() {
                 rb.capture(device, queue, program);
-                if let Some(frame) = rb.poll(device) {
+                if let Some(mut frame) = rb.poll(device) {
+                    if let Some((_, wm)) = &self.watermark {
+                        let mut pixels = (*frame).clone();
+                        burn_watermark(&mut pixels, dims.0, dims.1, wm);
+                        frame = std::sync::Arc::new(pixels);
+                    }
                     for s in self.recording.iter().chain(self.streaming.iter()) {
                         s.submit_video_frame(frame.clone());
                     }
@@ -401,5 +427,36 @@ mod tests {
             resolve_encoder(EncoderKind::NvencH264.display_name()),
             EncoderKind::NvencH264
         );
+    }
+}
+
+/// Alpha-blends a white text bitmap into the bottom-right corner of a 4-byte-per-pixel
+/// frame (white is the same in RGBA and BGRA).
+fn burn_watermark(
+    frame: &mut [u8],
+    width: u32,
+    height: u32,
+    wm: &zeno_engine::render::fonts::TextBitmap,
+) {
+    let (fw, fh) = (width as usize, height as usize);
+    let (ww, wh) = (wm.width as usize, wm.height as usize);
+    if frame.len() < fw * fh * 4 || ww + 24 > fw || wh + 24 > fh {
+        return;
+    }
+    let (ox, oy) = (fw - ww - 24, fh - wh - 24);
+    for y in 0..wh {
+        for x in 0..ww {
+            let s = (y * ww + x) * 4;
+            let a = wm.rgba[s + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let d = ((oy + y) * fw + ox + x) * 4;
+            for c in 0..3 {
+                let src = wm.rgba[s + c] as u32;
+                let dst = frame[d + c] as u32;
+                frame[d + c] = ((src * a + dst * (255 - a)) / 255) as u8;
+            }
+        }
     }
 }

@@ -29,7 +29,7 @@ use zeno_compositor::{
 use zeno_control::ControlState;
 use zeno_core::{SceneId, SourceId};
 use zeno_data::DataStore;
-use zeno_license::{AntiTamperGuard, LicenseClient};
+use zeno_license::LicenseClient;
 use zeno_media::{SourceProperties, SourceRegistry};
 
 /// Studio operation modes selectable from the top Mode menu.
@@ -146,7 +146,7 @@ pub struct ZenocastApp {
     pub toasts: crate::toast::Toasts,
     /// First-run setup and hardware auto-configuration wizard
     pub wizard: FirstRunWizard,
-    /// Client-side licensing and anti-tamper manager
+    /// License state: activation, heartbeat and output gating.
     pub license_client: Arc<LicenseClient>,
     /// License key input in settings
     pub license_key_input: String,
@@ -322,7 +322,7 @@ impl ZenocastApp {
                 w.is_open = false;
                 w
             },
-            license_client: Arc::new(LicenseClient::new_mock_valid()),
+            license_client: Arc::new(LicenseClient::load(crate::preferences::config_dir())),
             license_key_input: String::new(),
             source_registry,
             compositor: Arc::new(parking_lot::RwLock::new(compositor_opt)),
@@ -375,6 +375,7 @@ impl ZenocastApp {
             app.chrome.recovery = Some(path);
             app.chrome.confirm = Some(crate::chrome::ConfirmAction::RestoreAutosave);
         }
+        app.start_license_heartbeat();
         app.restart_control_server();
         crate::outputs::warm_encoder_probe();
         app.sync_global_hotkeys();
@@ -436,7 +437,7 @@ impl ZenocastApp {
                 w.is_open = false;
                 w
             },
-            license_client: Arc::new(LicenseClient::new_mock_valid()),
+            license_client: Arc::new(LicenseClient::with_parts(None, None, None)),
             license_key_input: String::new(),
             source_registry,
             compositor: Arc::new(parking_lot::RwLock::new(None)),
@@ -495,17 +496,7 @@ impl ZenocastApp {
         self.t_bar_progress = 0.0;
         if let Some(ref mut comp) = *self.compositor.write() {
             let dur_sec = (self.transition_duration_ms as f64) / 1000.0;
-            let def = match self.active_transition_kind.as_str() {
-                "Cut" => TransitionDefinition::cut(),
-                "Fade" => TransitionDefinition::fade(dur_sec),
-                "Slide" => TransitionDefinition::slide(SlideDirection::Left, true, dur_sec),
-                "Wipe" => TransitionDefinition::wipe(WipeDirection::Horizontal, 0.1, dur_sec),
-                "Dip to Black" => TransitionDefinition::dip_to_color(
-                    zeno_core::Color::rgba(0.0, 0.0, 0.0, 1.0),
-                    dur_sec,
-                ),
-                _ => TransitionDefinition::fade(dur_sec),
-            };
+            let def = transition_definition(&self.active_transition_kind, dur_sec);
             comp.auto_transition(Some(def));
         }
         info!(
@@ -531,16 +522,7 @@ impl ZenocastApp {
                 comp.cut();
             } else {
                 let dur_sec = (self.transition_duration_ms as f64) / 1000.0;
-                let def = match self.active_transition_kind.as_str() {
-                    "Fade" => TransitionDefinition::fade(dur_sec),
-                    "Slide" => TransitionDefinition::slide(SlideDirection::Left, true, dur_sec),
-                    "Wipe" => TransitionDefinition::wipe(WipeDirection::Horizontal, 0.1, dur_sec),
-                    "Dip to Black" => TransitionDefinition::dip_to_color(
-                        zeno_core::Color::rgba(0.0, 0.0, 0.0, 1.0),
-                        dur_sec,
-                    ),
-                    _ => TransitionDefinition::fade(dur_sec),
-                };
+                let def = transition_definition(&self.active_transition_kind, dur_sec);
                 comp.auto_transition(Some(def));
             }
         }
@@ -1767,13 +1749,11 @@ impl ZenocastApp {
             self.toasts.info("Stream ended");
             return;
         }
-        if !self.output_allowed() {
-            self.toasts.error(
-                "Streaming is disabled",
-                Some("The license is in restricted mode.".into()),
-            );
+        if let Some(why) = self.output_feature_block(true) {
+            self.toasts.error("Streaming is not available", Some(why));
             return;
         }
+        self.sync_license_watermark();
         match self
             .outputs
             .start_streaming(&self.project.settings, self.output_dimensions())
@@ -1793,13 +1773,11 @@ impl ZenocastApp {
             self.is_recording = false;
             return;
         }
-        if !self.output_allowed() {
-            self.toasts.error(
-                "Recording is disabled",
-                Some("The license is in restricted mode.".into()),
-            );
+        if let Some(why) = self.output_feature_block(false) {
+            self.toasts.error("Recording is not available", Some(why));
             return;
         }
+        self.sync_license_watermark();
         match self
             .outputs
             .start_recording(&self.project.settings, self.output_dimensions())
@@ -1812,12 +1790,62 @@ impl ZenocastApp {
         }
     }
 
-    fn output_allowed(&self) -> bool {
-        let now_sec = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        AntiTamperGuard::can_broadcast_output(&self.license_client.get_state(now_sec))
+    /// Edition limits for an output: resolution above 1080p needs the 4K feature and SRT
+    /// needs the SRT feature. Returns why the output is not allowed.
+    fn output_feature_block(&self, streaming: bool) -> Option<String> {
+        use zeno_license::features::{FEATURE_4K, FEATURE_SRT};
+        let state = self.license_client.get_state(zeno_license::now_secs());
+        let cert = match &state {
+            zeno_license::LicenseState::Valid { certificate }
+            | zeno_license::LicenseState::GracePeriod { certificate, .. } => certificate,
+            zeno_license::LicenseState::Restricted { reason } => {
+                return Some(reason.message().to_string())
+            }
+        };
+        let (w, h) = self.output_dimensions();
+        if (w > 1920 || h > 1920) && !cert.has_feature(FEATURE_4K) {
+            return Some(format!(
+                "Your {} does not include output above 1080p.",
+                cert.edition.display_name()
+            ));
+        }
+        if streaming
+            && self.project.settings.output.stream_url.starts_with("srt://")
+            && !cert.has_feature(FEATURE_SRT)
+        {
+            return Some(format!(
+                "Your {} does not include SRT streaming.",
+                cert.edition.display_name()
+            ));
+        }
+        None
+    }
+
+    /// Keeps the outputs' watermark in line with the license (Trial editions).
+    pub fn sync_license_watermark(&mut self) {
+        let trial = matches!(
+            self.license_client.get_state(zeno_license::now_secs()),
+            zeno_license::LicenseState::Valid { ref certificate }
+                | zeno_license::LicenseState::GracePeriod { ref certificate, .. }
+                if certificate.edition == zeno_license::Edition::Trial
+        );
+        self.outputs
+            .set_watermark(trial.then_some("ZENOCAST TRIAL - FOR EVALUATION ONLY"));
+    }
+
+    /// Re-contacts the license server now and then every 24 h, off the UI thread.
+    pub fn start_license_heartbeat(&self) {
+        let client = self.license_client.clone();
+        let _ = std::thread::Builder::new()
+            .name("zc-license".into())
+            .spawn(move || loop {
+                if let Err(e) = client.heartbeat(zeno_license::now_secs()) {
+                    tracing::warn!("License check: {e}");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(
+                    zeno_license::client::HEARTBEAT_INTERVAL_SECS,
+                ));
+            });
     }
 
     /// Queues a viewport command (applied on the next frame).
@@ -2769,6 +2797,7 @@ impl ZenocastApp {
 
     /// Advances real-time engine processing: captures, GPU compositor rendering, and periodic autosaves.
     pub fn tick_engine(&mut self, ctx: &Context) {
+        self.license_client.record_clock(zeno_license::now_secs());
         let now = Instant::now();
         let dt = self
             .last_engine_tick
@@ -3486,5 +3515,23 @@ impl App for ZenocastApp {
 
     fn on_exit(&mut self) {
         self.clean_exit();
+    }
+}
+
+/// Compositor transition for a transition name shown in the UI.
+pub fn transition_definition(kind: &str, dur_sec: f64) -> TransitionDefinition {
+    match kind {
+        "Cut" => TransitionDefinition::cut(),
+        "Slide" => TransitionDefinition::slide(SlideDirection::Left, true, dur_sec),
+        "Wipe" => TransitionDefinition::wipe(WipeDirection::Horizontal, 0.1, dur_sec),
+        "Dip to Black" => {
+            TransitionDefinition::dip_to_color(zeno_core::Color::rgba(0.0, 0.0, 0.0, 1.0), dur_sec)
+        }
+        "Zoom" => TransitionDefinition {
+            name: "Zoom".into(),
+            kind: zeno_compositor::TransitionKind::Zoom { zoom_in: true },
+            ..TransitionDefinition::fade(dur_sec)
+        },
+        _ => TransitionDefinition::fade(dur_sec),
     }
 }

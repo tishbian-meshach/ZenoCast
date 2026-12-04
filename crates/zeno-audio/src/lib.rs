@@ -17,7 +17,7 @@ pub use drift::DriftCorrector;
 pub use engine::{linear_to_db, AudioEngine, CaptureKind, ENGINE_CHANNELS, ENGINE_RATE};
 pub use error::AudioError;
 pub use filters::{
-    AudioFilter, CompressorFilter, EqualizerFilter, GainFilter, LimiterFilter, NoiseGateFilter,
+    build_chain, AudioFilter, CompressorFilter, EqualizerFilter, GainFilter, LimiterFilter, NoiseGateFilter,
     NoiseSuppressionFilter,
 };
 pub use meter::AudioMeter;

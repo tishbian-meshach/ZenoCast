@@ -38,6 +38,7 @@ impl ZenocastApp {
     pub fn tick_audio(&mut self) {
         let program = self.project.active_scene_id.clone();
         let mut desired: HashMap<String, (CaptureKind, f32, bool)> = HashMap::new();
+        let mut chains: HashMap<String, zeno_core::FilterChain> = HashMap::new();
         for scene in &self.project.scenes {
             let on_program = program.as_deref() == Some(scene.id.as_str());
             for def in &scene.sources {
@@ -45,6 +46,9 @@ impl ZenocastApp {
                     continue;
                 };
                 let id = def.underlying_source_id().to_string();
+                if !def.filters.is_empty() || !chains.contains_key(&id) {
+                    chains.insert(id.clone(), def.filters.clone());
+                }
                 let audible = on_program && def.visible;
                 let entry = desired
                     .entry(id)
@@ -70,6 +74,9 @@ impl ZenocastApp {
                 self.audio_channels.insert(id.clone(), kind.clone());
             } else {
                 self.audio.set_gain(id, *gain, *muted);
+            }
+            if let Some(chain) = chains.get(id) {
+                self.audio.set_filters(id, chain);
             }
         }
         self.audio.set_master(self.master_volume, self.master_muted);

@@ -1,24 +1,26 @@
 //! # zeno-license
 //!
-//! Licensing and anti-tamper subsystem: Ed25519 offline license verification,
-//! periodic heartbeat client, hardware fingerprinting, and binary integrity self-checks.
+//! License verification for Zenocast: Ed25519-signed keys and device certificates checked
+//! against a public key compiled into the app, online activation / heartbeat /
+//! deactivation (docs/LICENSE_API.md), offline activation files, and a machine fingerprint.
+//!
+//! Signing lives behind the `issuer` feature and is never part of customer builds.
 
-pub mod anti_tamper;
 pub mod base32;
 pub mod certificate;
-pub mod ed25519;
+pub mod client;
+pub mod crypto;
 pub mod fingerprint;
-pub mod server_client;
+#[cfg(feature = "issuer")]
+pub mod issuer;
 
-// Re-exports
-pub use anti_tamper::AntiTamperGuard;
 pub use base32::{decode_grouped, encode_grouped};
 pub use certificate::{
     features, Edition, LicenseCertificate, LicenseKey, LicensePayload, LicenseState,
     RestrictedReason,
 };
-pub use ed25519::{verify_signature, KeyPair};
-pub use fingerprint::{
-    clear_mock_device_fingerprint, get_device_fingerprint, set_mock_device_fingerprint,
-};
-pub use server_client::{LicenseClient, LicenseServer};
+pub use client::{now_secs, write_private, HttpTransport, LicenseClient, Transport, TransportError};
+pub use crypto::verify;
+pub use fingerprint::get_device_fingerprint;
+#[cfg(feature = "issuer")]
+pub use issuer::LicenseServer;

@@ -583,7 +583,7 @@ impl SceneCompositor {
         self.transition_rules.push(rule);
     }
 
-    /// Resolves transition rule according to Section 10A 3-step hierarchy:
+    /// Resolves transition rule with a 3-step hierarchy:
     /// 1. Exact pair rule (Scene A -> Scene B)
     /// 2. Destination scene default transition
     /// 3. Global default transition
@@ -643,7 +643,7 @@ impl SceneCompositor {
 
     /// Triggers scene transition to destination scene.
     ///
-    /// Interruption handling rule (Section 10A):
+    /// Interruption handling rule:
     /// If switching mid-transition, the new transition starts from the current visual state with no visible jump.
     pub fn switch_scene(
         &mut self,

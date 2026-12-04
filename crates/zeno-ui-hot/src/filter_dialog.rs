@@ -1,10 +1,5 @@
-//! Dual-list Filter Modal for configuring source Video Effects and Audio DSP filters.
-//!
-//! Conforms to Section 1.2 of v1.5:
-//! - Dual-list modal: left list is ordered filter chain, right list is typed properties.
-//! - Add Filter grouped by FilterCategory (Video vs Audio).
-//! - Reorder (move up/down), enable/disable toggle, remove.
-//! - Flat broadcast theme tokens from `theme.rs`.
+//! Filters dialog: a source's ordered filter chain (left) and the selected filter's settings
+//! (right). Video filters run in the compositor, audio filters in the audio engine.
 
 use egui::{vec2, Align2, Key, Window};
 use zeno_core::{FilterChain, FilterDefinition, FilterKind, FilterSettings};

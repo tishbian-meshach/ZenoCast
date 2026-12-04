@@ -1,4 +1,4 @@
-//! Motion Graphics Overlay Editor (Milestone M9).
+//! Motion Graphics Overlay Editor.
 //!
 //! Provides the complete standalone motion graphics editor:
 //! - Viewport canvas with interactive transform gizmos (Move, Scale, Anchor)

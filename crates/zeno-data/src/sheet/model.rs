@@ -60,12 +60,8 @@ impl fmt::Display for CellTarget {
 /// Source type and location of the spreadsheet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SheetSource {
-    /// Local file on disk (.xlsx, .xlsm, .xls, .ods, .csv).
+    /// Local file on disk (.xlsx, .xlsm, .csv, .tsv).
     LocalFile { path: PathBuf },
-    /// Remote Google Spreadsheet.
-    GoogleSheet { spreadsheet_id: String },
-    /// Published CSV endpoint over HTTP/HTTPS.
-    CsvUrl { url: String },
 }
 
 /// Single binding mapping a spreadsheet target to a data store path.

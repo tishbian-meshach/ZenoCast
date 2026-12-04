@@ -90,6 +90,8 @@ pub fn probe_media(path: &str) -> Option<MediaInfo> {
             "stream=codec_type,width,height,avg_frame_rate:format=duration",
             "-of",
             "json",
+            "-protocol_whitelist",
+            "file",
             path,
         ])
         .stdin(Stdio::null())

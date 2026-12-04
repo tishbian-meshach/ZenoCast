@@ -83,32 +83,9 @@ impl SpreadsheetReader {
     pub fn read_source(
         source: &SheetSource,
         sheet_name: Option<&str>,
-        mock_registry: Option<&HashMap<String, SpreadsheetTable>>,
     ) -> Result<SpreadsheetTable, SheetError> {
         match source {
             SheetSource::LocalFile { path } => Self::read_file(path, sheet_name),
-            SheetSource::GoogleSheet { spreadsheet_id } => {
-                if let Some(reg) = mock_registry {
-                    if let Some(table) = reg.get(spreadsheet_id) {
-                        return Ok(table.clone());
-                    }
-                }
-                Err(SheetError::Network(format!(
-                    "Google Sheets ID '{}' not found in registry",
-                    spreadsheet_id
-                )))
-            }
-            SheetSource::CsvUrl { url } => {
-                if let Some(reg) = mock_registry {
-                    if let Some(table) = reg.get(url) {
-                        return Ok(table.clone());
-                    }
-                }
-                Err(SheetError::Network(format!(
-                    "Published CSV URL '{}' not found in registry",
-                    url
-                )))
-            }
         }
     }
 
@@ -210,7 +187,7 @@ impl SpreadsheetReader {
         let mut shared_strings = Vec::new();
         if let Ok(mut ss_file) = archive.by_name("xl/sharedStrings.xml") {
             let mut ss_xml = String::new();
-            if ss_file.read_to_string(&mut ss_xml).is_ok() {
+            if (&mut ss_file).take(MAX_XML_BYTES).read_to_string(&mut ss_xml).is_ok() {
                 shared_strings = extract_shared_strings(&ss_xml);
             }
         }
@@ -228,7 +205,8 @@ impl SpreadsheetReader {
             .map_err(|_| SheetError::SheetNotFound(target_sheet.unwrap_or("Sheet1").to_string()))?;
 
         let mut ws_xml = String::new();
-        ws_file
+        (&mut ws_file)
+            .take(MAX_XML_BYTES)
             .read_to_string(&mut ws_xml)
             .map_err(|e| SheetError::Format(format!("Failed to read worksheet xml: {}", e)))?;
 
@@ -258,6 +236,13 @@ impl SpreadsheetReader {
             max_col as usize + 1
         };
 
+        // Cells are stored sparsely in the file; a single far-away reference (e.g. XFD1048576)
+        // must not allocate a giant dense grid.
+        if num_cols > MAX_COLS || num_rows.saturating_mul(num_cols.max(1)) > MAX_CELLS {
+            return Err(SheetError::Format(format!(
+                "Sheet is too large ({num_rows} rows x {num_cols} columns)"
+            )));
+        }
         let mut rows = vec![vec![DataValue::String(String::new()); num_cols]; num_rows];
         for ((c, r), val) in cells {
             rows[r as usize][c as usize] = val;
@@ -367,7 +352,7 @@ fn find_sheet_filename(
     let r_id = {
         let mut wb_file = archive.by_name("xl/workbook.xml").ok()?;
         let mut wb_xml = String::new();
-        wb_file.read_to_string(&mut wb_xml).ok()?;
+        (&mut wb_file).take(MAX_XML_BYTES).read_to_string(&mut wb_xml).ok()?;
         let pattern = format!("name=\"{}\"", sheet_name);
         let pos = wb_xml.find(&pattern)?;
         let slice = &wb_xml[pos..];
@@ -380,7 +365,7 @@ fn find_sheet_filename(
     // 2. Map r_id via xl/_rels/workbook.xml.rels
     let mut rels_file = archive.by_name("xl/_rels/workbook.xml.rels").ok()?;
     let mut rels_xml = String::new();
-    rels_file.read_to_string(&mut rels_xml).ok()?;
+    (&mut rels_file).take(MAX_XML_BYTES).read_to_string(&mut rels_xml).ok()?;
     let id_pat = format!("Id=\"{}\"", r_id);
     let id_idx = rels_xml.find(&id_pat)?;
     let rel_slice = &rels_xml[id_idx..];
@@ -476,3 +461,10 @@ fn parse_sheet_cells(xml: &str, shared_strings: &[String]) -> HashMap<(u32, u32)
 
     cells
 }
+
+/// Largest dense grid built from a sheet (cells and columns).
+const MAX_CELLS: usize = 2_000_000;
+const MAX_COLS: usize = 4096;
+
+/// Cap on any XML part read from a workbook (decompression-bomb guard).
+const MAX_XML_BYTES: u64 = 128 * 1024 * 1024;

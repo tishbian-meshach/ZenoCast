@@ -1,5 +1,14 @@
 # Zenocast: System Specification (v1.0 + v1.5 Additions)
 
+> **Status of this document.** This is the design target. What ships today:
+> output frames are read back from the GPU and piped to FFmpeg (no zero-copy encoder
+> texture sharing yet); the mixer shows sample-peak meters (no BS.1770 loudness / true-peak
+> metering, no clock-drift correction in the live engine); transitions are Cut, Fade, Dip to
+> Black, Slide, Wipe and Zoom (no Stinger); there is no YouTube API integration (streams go to
+> YouTube over RTMP with a stream key); browser sources are not rendered. Audio and video
+> filters, licensing (Ed25519, online + offline activation), the remote API and the Overlay
+> Editor are implemented as described in the README and docs/.
+
 This document specifies the architecture, data models, rendering pipelines, audio processing chains, and milestones for Zenocast: a real-time esports broadcast studio and motion-graphics editor.
 
 ---
@@ -9,7 +18,7 @@ This document specifies the architecture, data models, rendering pipelines, audi
 Zenocast is built as a single application uniting live broadcast production (OBS-style camera switching, screen capture, dual-bus transitions, and multi-channel audio mixing) with a native motion-graphics authoring engine (`.arx`).
 
 ### 1.1 Core Principles
-1. **Zero-Copy Performance Guarantee**: Live rendering operates at 1080p60 with hardware texture sharing, zero per-frame heap allocations on the hot path, and monotonic nanosecond clock synchronization.
+1. **Performance target**: live rendering at 1080p60. Hardware texture sharing with the encoder and an allocation-free hot path are goals, not yet met (see status above).
 2. **Unified Canvas**: Graphics edited in the overlay editor appear on-air without an intermediate export or render step.
 3. **Clean-Room Reference Isolation**: All reverse-engineering findings (from OBS Studio 32.2.2 analysis) serve solely as behavioral evidence. Data models, struct layouts, and Rust implementations are authored independently with no proprietary or GPL-encumbered code.
 
@@ -155,7 +164,7 @@ Zenocast supports 7 premultiplied-alpha blend modes mapped directly to GPU fixed
 
 ## 10. Hardware Video Encoding and Zero-Copy Promotion
 
-Zenocast's output subsystem (`zeno-output`) provides broadcast multiplexing:
+Target design (currently output uses GPU readback piped to FFmpeg; see status above):
 - **Zero-Copy Shared GPU Texture Path**: Promoted to default requirement for NVENC, AMF, and QSV hardware encoders. Bypasses CPU RAM transfers by passing Direct3D / Vulkan shared texture handles directly to the encoder pipeline.
 - **Staged Double-Buffered CPU Fallback**: Non-blocking staging ring buffer (`StagedDoubleBuffer`) used for software x264/x265 encoding and when host hardware sharing is unavailable. Decouples render framerates from CPU color conversion.
 - **Strict Monotonic Nanosecond Timestamps**: End-to-end atomic presentation timestamp (PTS) progression matching Section 10 master timeline clock, preventing A/V drift across RTMP and SRT outputs.

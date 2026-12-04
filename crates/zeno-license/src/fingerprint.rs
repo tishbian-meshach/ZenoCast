@@ -1,82 +1,89 @@
-//! Hardware device fingerprinting using stable system identifiers.
+//! Device fingerprint: a SHA-256 of the operating system's machine identifier.
 //!
-//! Hashes disk volume serial number, CPU identifiers, and machine GUID into a SHA-256 digest.
+//! - Windows: `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` (set at install).
+//! - Linux: `/etc/machine-id` (or the D-Bus copy).
+//! - macOS: `IOPlatformUUID`.
+//!
+//! The identifier is salted and hashed so the raw ID never leaves the machine. When no
+//! identifier can be read, the host name is used, which is weaker but stable.
 
 use sha2::{Digest, Sha256};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
-static MOCK_ENABLED: AtomicBool = AtomicBool::new(false);
-static mut MOCK_FINGERPRINT: Option<String> = None;
-
-/// Generates a stable hardware fingerprint hash for the current device.
+/// Stable fingerprint of this machine (64 hex characters).
 pub fn get_device_fingerprint() -> String {
-    if MOCK_ENABLED.load(Ordering::SeqCst) {
-        unsafe {
-            if let Some(ref mock) = MOCK_FINGERPRINT {
-                return mock.clone();
-            }
-        }
-    }
-
-    let mut hasher = Sha256::new();
-
-    // 1. Host CPU architecture and core count
-    let cpu_info = format!("{}-{}", std::env::consts::ARCH, num_cpus());
-    hasher.update(cpu_info.as_bytes());
-
-    // 2. Machine OS / Hostname baseline
-    let os_info = format!("{}-{}", std::env::consts::OS, std::env::consts::FAMILY);
-    hasher.update(os_info.as_bytes());
-
-    // 3. System volume baseline / environmental marker
-    if let Ok(user) = std::env::var("USERNAME") {
-        hasher.update(user.as_bytes());
-    } else if let Ok(user) = std::env::var("USER") {
-        hasher.update(user.as_bytes());
-    }
-
-    let digest = hasher.finalize();
-    format!("{:064x}", digest)
+    static CACHE: OnceLock<String> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let id = machine_id().unwrap_or_else(fallback_id);
+            let mut h = Sha256::new();
+            h.update(b"zenocast-device-v2\0");
+            h.update(std::env::consts::OS.as_bytes());
+            h.update(b"\0");
+            h.update(id.trim().to_ascii_lowercase().as_bytes());
+            format!("{:x}", h.finalize())
+        })
+        .clone()
 }
 
-fn num_cpus() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
+#[cfg(target_os = "linux")]
+fn machine_id() -> Option<String> {
+    ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .filter(|s| !s.trim().is_empty())
 }
 
-/// Sets a mock fingerprint for unit testing and CI simulation.
-pub fn set_mock_device_fingerprint(mock: Option<String>) {
-    unsafe {
-        MOCK_FINGERPRINT = mock;
-    }
-    MOCK_ENABLED.store(true, Ordering::SeqCst);
+#[cfg(target_os = "windows")]
+fn machine_id() -> Option<String> {
+    let out = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKLM\SOFTWARE\Microsoft\Cryptography",
+            "/v",
+            "MachineGuid",
+        ])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find(|l| l.contains("MachineGuid"))
+        .and_then(|l| l.split_whitespace().last())
+        .map(str::to_string)
 }
 
-/// Clears test mock fingerprint.
-pub fn clear_mock_device_fingerprint() {
-    MOCK_ENABLED.store(false, Ordering::SeqCst);
-    unsafe {
-        MOCK_FINGERPRINT = None;
-    }
+#[cfg(target_os = "macos")]
+fn machine_id() -> Option<String> {
+    let out = std::process::Command::new("ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find(|l| l.contains("IOPlatformUUID"))
+        .and_then(|l| l.split('"').nth(3))
+        .map(str::to_string)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn machine_id() -> Option<String> {
+    None
+}
+
+fn fallback_id() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .unwrap_or_else(|_| "unknown-host".into())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
-    fn test_device_fingerprint_generation() {
-        clear_mock_device_fingerprint();
-        let fp1 = get_device_fingerprint();
-        let fp2 = get_device_fingerprint();
-
-        assert_eq!(fp1, fp2, "Fingerprint must be stable across calls");
-        assert_eq!(fp1.len(), 64, "SHA-256 hex string should be 64 characters");
-
-        // Test mock override
-        set_mock_device_fingerprint(Some("custom_test_fingerprint_12345".into()));
-        assert_eq!(get_device_fingerprint(), "custom_test_fingerprint_12345");
-        clear_mock_device_fingerprint();
+    fn fingerprint_is_stable_hex() {
+        let a = super::get_device_fingerprint();
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(a, super::get_device_fingerprint());
     }
 }

@@ -8,7 +8,6 @@ description = "Core primitives, mathematical structures, property wrappers, and 
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
 uuid = { workspace = true }
 glam = { workspace = true }
 thiserror = { workspace = true }

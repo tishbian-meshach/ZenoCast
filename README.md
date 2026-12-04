@@ -10,9 +10,12 @@ what you change in the Overlay Editor is what goes on air, with no export step.
 - Scenes and sources: display, window and camera capture (Windows), media files (video,
   images, GIFs), text, colour, motion graphics, microphone and desktop audio.
 - Program monitor, or Studio Mode with Preview / Program, CUT, AUTO and a T-bar.
-  Transitions: Cut, Fade, Dip to Black, Slide, Wipe.
-- On-canvas transform gizmo, layer ordering, filters (colour correction, chroma key, blur,
-  sharpen, crop, mask), blend modes, undo/redo.
+  Transitions: Cut, Fade, Dip to Black, Slide, Wipe, Zoom.
+- On-canvas transform gizmo, double-click to edit text in place, layer ordering, blend modes,
+  undo/redo.
+- Per-source filters: video (colour correction, chroma key, blur, sharpen, crop/pad, mask)
+  in the compositor and audio (gain, noise gate, compressor, limiter, 3-band EQ, noise
+  suppression) in the live audio engine.
 - Audio mixer with real capture (cpal: WASAPI incl. desktop loopback on Windows, ALSA /
   PulseAudio / PipeWire monitors on Linux), live peak meters, faders and mute. Audio follows
   the scene on program.
@@ -22,19 +25,30 @@ what you change in the Overlay Editor is what goes on air, with no export step.
   or any RTMP(S)/SRT server, through a supervised FFmpeg process per output.
 - Encoders: x264/x265, NVENC, AMF, Quick Sync (auto-detected), CBR / VBR / CQP.
 - Live encoder telemetry (bitrate, fps, dropped frames, speed) and clear errors when
-  something fails. Stream keys are stored per machine, never in project files.
+  something fails. Stream keys are stored per machine, never in project files (Windows
+  Credential Manager on Windows, an owner-only preferences file elsewhere).
 
 **Overlay Editor**
 - Text, shapes, images and particles with keyframes, curve editor, In/Loop/Out regions and
   Rhai expressions. The canvas shows the actual GPU render that a **Motion Graphics** source
   puts on air.
+- Open and export `.arx` graphics (14 esports templates included), import Lottie and PSD.
 
 **Control Room**
 - Big scene tiles for one-click switching, Go Live / Record, a match scoreboard, and a live
   data editor. Text sources can show live data with `{placeholders}` (for example
   `{match.team1.score}`) and update on air instantly.
-- Remote control HTTP + WebSocket API for Stream Deck, Companion and scripts
-  ([docs/API.md](docs/API.md)).
+- **Graphics**: Play In / Play Out cue the overlay (In range, held Loop, Out range), also from
+  shortcuts and the API.
+- **Spreadsheet feed**: link an Excel or CSV file (key / value columns) and it updates live
+  data whenever it is saved ([docs/SHEETS.md](docs/SHEETS.md)).
+- Remote control HTTP + WebSocket API for Stream Deck, Companion and scripts, token-protected
+  and closed to web pages ([docs/API.md](docs/API.md)).
+
+**Licensing**
+- Ed25519-signed license keys and device certificates, online activation with heartbeat or
+  offline activation files; recording and streaming need an active license
+  ([docs/LICENSE_API.md](docs/LICENSE_API.md)).
 
 **Quality of life**
 - A ready-made starter show, autosave with crash recovery, unsaved-changes and
@@ -68,7 +82,7 @@ See [docs/SETUP.md](docs/SETUP.md). In short: `cargo run -p zeno-app --release`.
 | `zeno-output` | FFmpeg output sessions, GPU readback, encoders |
 | `zeno-control` | Remote control HTTP/WebSocket API |
 | `zeno-platform` | Windows capture backend (portable fallback elsewhere), FFmpeg discovery |
-| `zeno-license` | Offline license validation |
+| `zeno-license` | License verification, activation and heartbeat client |
 | `zeno-ui-hot` / `zeno-ui` | The studio UI |
 | `zeno-app` | Desktop executable |
 | `zeno-cli` | Headless rendering / validation tool |

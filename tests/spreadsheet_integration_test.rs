@@ -12,7 +12,7 @@ use tempfile::tempdir;
 use zeno_core::{LayerId, Property, Vec2};
 use zeno_data::sheet::{
     CellBinding, CellTarget, SheetLink, SheetLinkStatus, SheetSource, SheetSyncEngine,
-    SpreadsheetTable, VariableKind,
+    VariableKind,
 };
 use zeno_data::{apply_bindings_to_composition, DataStore, StateMachine};
 use zeno_engine::eval::evaluate;
@@ -212,17 +212,16 @@ fn test_ten_row_range_fills_repeater() {
             zeno_data::DataValue::Integer((100 - i * 5) as i64),
         ]);
     }
-    let table = SpreadsheetTable::new("Standings", rows);
+    let csv: String = rows
+        .iter()
+        .map(|r| r.iter().map(|v| v.to_display_string()).collect::<Vec<_>>().join(","))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("standings.csv");
+    std::fs::write(&path, csv).unwrap();
 
-    // Register mock table
-    sync_engine.register_mock_table("google_sheet_tournament_123", table);
-
-    let mut link = SheetLink::new(
-        SheetSource::GoogleSheet {
-            spreadsheet_id: "google_sheet_tournament_123".to_string(),
-        },
-        "Standings",
-    );
+    let mut link = SheetLink::new(SheetSource::LocalFile { path }, "Standings");
     // Bind 10 rows: A1 to C10
     link.add_binding(CellBinding::new(
         "tournament.standings",

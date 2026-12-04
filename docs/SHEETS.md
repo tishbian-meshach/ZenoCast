@@ -1,62 +1,36 @@
-# Zenocast Spreadsheet Data Synchronization
+# Spreadsheets
 
-Zenocast features direct integration with local and cloud spreadsheets (CSV, Microsoft Excel `.xlsx`, and Google Sheets). Tournament producers can maintain match scores, caster names, schedule tickers, and player stats in a shared spreadsheet, and Zenocast will reflect updates on air in real-time.
+Zenocast reads local spreadsheets so producers can run scores, names and titles from Excel or
+a CSV file and see them update on air.
 
----
+## Spreadsheet feed (Control Room)
 
-## 1. Supported Spreadsheet Sources
+Control Room → **Spreadsheet feed** → *Link spreadsheet…* and pick a `.xlsx`, `.xlsm`, `.csv`
+or `.tsv` file laid out as key / value pairs:
 
-1. **Local CSV / TSV**: Fast, file-watcher or polling backed local text files.
-2. **Microsoft Excel (`.xlsx`)**: Local workbook files created and edited in Excel. Zenocast reads them using non-blocking file-sharing flags so Excel can keep the workbook open without locking Zenocast out.
-3. **Google Sheets**:
-   - **Published CSV Feed**: Instant synchronization via published Google Sheets CSV URL.
-   - **Google Sheets API**: Direct integration via OAuth or service accounts.
+| A (key) | B (value) |
+| :--- | :--- |
+| `key` | `value` |
+| `match.team1.name` | `Sentinels` |
+| `match.team1.score` | `13` |
+| `match.title` | `Grand Final` |
 
----
+- The first row is skipped when its second cell reads `value`.
+- Keys may not contain spaces; whole numbers become numbers, everything else text.
+- The file is checked every 0.75 s and re-read when it is saved; values go straight into the
+  live data store, so text sources using `{match.team1.score}` update on air.
+- If the file is missing or unreadable the feed shows the error and keeps the last values.
+- The linked path is saved with the project.
 
-## 2. Cell Addressing & Binding
+## Library: cell and range bindings
 
-Spreadsheet cells are bound to Zenocast `DataStore` reactive variables using standard alphanumeric coordinate notation:
+`zeno-data::sheet` also provides `SheetSyncEngine` with single-cell and range bindings
+(`B2` → `scoreboard.team1.score`, `A2:C6` → a table for a repeater layer), Excel lock-file
+handling and change detection. These bindings are not exposed in the studio UI yet.
 
-### 2.1 Single Cell Binding
+Only local files are supported. Google Sheets and published CSV URLs are not.
 
-Binds an individual cell directly to a typed `DataStore` variable:
+## Limits
 
-| Coordinate | Variable Key | Variable Type | Example Value |
-| :--- | :--- | :--- | :--- |
-| `B2` | `scoreboard.team1.score` | `Number` | `13` |
-| `B3` | `scoreboard.team2.score` | `Number` | `11` |
-| `A2` | `scoreboard.team1.name` | `String` | `"Sentinels"` |
-| `A3` | `scoreboard.team2.name` | `String` | `"Fnatic"` |
-| `C1` | `match.active_map` | `String` | `"Bind"` |
-
-### 2.2 Range Binding to Repeater Layers
-
-Binds a 2D cell range to a `Repeater` layer to dynamically generate leaderboards or roster player cards:
-
-```rust
-link.add_binding(CellBinding::new_range(
-    "roster.players",
-    CellTarget::Range("A2:C6".to_string()),
-    vec!["name", "role", "kd_ratio"],
-));
-```
-
-The Repeater layer instantiates 5 copies of the player card template, offsetting each by `(0.0, 64.0)` px, and populates sub-layer text elements from the row columns.
-
----
-
-## 3. Reactive Data Triggers & State Machines
-
-When a cell value changes in the spreadsheet:
-1. `SheetSyncEngine` detects the difference and updates the `DataStore`.
-2. `DataStore` notifies registered listeners and state machines.
-3. Configured `DataTriggerRule` transitions the overlay into a reactive animation (e.g., score increment triggers a `score_change` flash / pulse animation).
-
----
-
-## 4. Fault Tolerance & Graceful Degradation
-
-- **File Locks (Excel Saving)**: If Excel holds a momentary write lock, Zenocast retains the last known good value in memory and flags the link with `SheetLinkStatus::Warning`. It never crashes, panics, or blinks blank text onto air.
-- **Network Outages**: If internet connectivity is interrupted while syncing Google Sheets, Zenocast serves cached values indefinitely until connectivity resumes.
-- **Type Coercion**: Automatically coerces numeric strings (`"42"`), booleans (`"TRUE"`, `"1"`), and floats smoothly.
+Workbook parts are capped at 128 MB decompressed and sheets at 2 million cells / 4096
+columns, so a malformed or hostile file cannot exhaust memory.

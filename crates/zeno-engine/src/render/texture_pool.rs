@@ -52,7 +52,7 @@ impl std::ops::Deref for PooledTexture {
 impl Drop for PooledTexture {
     fn drop(&mut self) {
         if let Some(tex) = self.texture.take() {
-            let mut free_list = self.pool.free_textures.lock().unwrap();
+            let mut free_list = self.pool.free_textures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             free_list.entry(self.key).or_default().push(tex);
         }
     }
@@ -104,14 +104,14 @@ impl TexturePool {
         };
 
         let recycled = {
-            let mut free_list = self.inner.free_textures.lock().unwrap();
+            let mut free_list = self.inner.free_textures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             free_list.get_mut(&key).and_then(|list| list.pop())
         };
 
         let texture = match recycled {
             Some(tex) => tex,
             None => {
-                let mut count = self.inner.total_allocated.lock().unwrap();
+                let mut count = self.inner.total_allocated.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 *count += 1;
                 device.create_texture(&TextureDescriptor {
                     label: Some("PooledTexture"),
@@ -139,18 +139,18 @@ impl TexturePool {
 
     /// Number of total textures allocated across the lifetime of the pool.
     pub fn total_allocated(&self) -> usize {
-        *self.inner.total_allocated.lock().unwrap()
+        *self.inner.total_allocated.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Number of currently idle textures ready for reuse.
     pub fn free_count(&self) -> usize {
-        let free_list = self.inner.free_textures.lock().unwrap();
+        let free_list = self.inner.free_textures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         free_list.values().map(|v| v.len()).sum()
     }
 
     /// Clear all pooled textures from memory.
     pub fn clear(&self) {
-        let mut free_list = self.inner.free_textures.lock().unwrap();
+        let mut free_list = self.inner.free_textures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         free_list.clear();
     }
 }

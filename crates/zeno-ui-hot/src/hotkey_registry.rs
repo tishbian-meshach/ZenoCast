@@ -1352,7 +1352,7 @@ pub struct ConflictWarning {
     pub action_names: Vec<String>,
 }
 
-/// Per-scene configurable hotkey bindings (Section 6).
+/// Per-scene configurable hotkey bindings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SceneHotkeys {
     #[serde(default)]
@@ -1365,7 +1365,7 @@ pub struct SceneHotkeys {
     pub switch_back_global: bool,
 }
 
-/// Per-source configurable hotkey bindings (Section 6).
+/// Per-source configurable hotkey bindings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SourceHotkeys {
     #[serde(default)]
@@ -1768,7 +1768,7 @@ pub fn generate_shortcuts_markdown() -> String {
     }
 
     out.push_str("## 6. Per-Scene and Per-Source Hotkeys\n\n");
-    out.push_str("Zenocast provides full OBS parity for assigning dedicated hotkeys to individual scenes and sources:\n\n");
+    out.push_str("Zenocast lets you assign dedicated hotkeys to individual scenes and sources:\n\n");
     out.push_str("- **Per-Scene Hotkeys**: Right-click any scene in the Scenes panel or select **Hotkeys** in Scene Properties to assign:\n");
     out.push_str("  - **Switch to Scene**: Instantly switches to this scene when pressed.\n");
     out.push_str(

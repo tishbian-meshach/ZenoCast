@@ -56,14 +56,11 @@ if (Test-Path $DevToml) {
 }
 
 # Propagate dev.toml flags as environment variables for the app to read
-if ($DevConfig.ContainsKey("skip_license_check") -and $DevConfig["skip_license_check"] -eq "true") {
-    $env:ZENOCAST_SKIP_LICENSE = "1"
+if ($DevConfig.ContainsKey("license_pubkey")) {
+    $env:ZENOCAST_LICENSE_PUBKEY = $DevConfig["license_pubkey"]
 }
 if ($DevConfig.ContainsKey("default_project")) {
     $env:ZENOCAST_DEV_PROJECT = $DevConfig["default_project"]
-}
-if ($DevConfig.ContainsKey("mock_sources") -and $DevConfig["mock_sources"] -eq "true") {
-    $env:ZENOCAST_MOCK_SOURCES = "1"
 }
 
 # --- Clean if requested ---

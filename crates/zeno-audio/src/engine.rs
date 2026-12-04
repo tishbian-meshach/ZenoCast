@@ -58,8 +58,9 @@ impl AtomicF32 {
 }
 
 /// Shared state of one capture channel.
-#[derive(Debug)]
 struct Channel {
+    /// Pre-fader DSP chain and the definition it was built from (rebuilt on change).
+    filters: Mutex<(zeno_core::FilterChain, Vec<Box<dyn crate::filters::AudioFilter>>)>,
     gain: AtomicF32,
     muted: AtomicBool,
     /// Peak of the last mix tick, post-gain (linear).
@@ -71,6 +72,7 @@ struct Channel {
 impl Channel {
     fn new(gain: f32, muted: bool) -> Self {
         Self {
+            filters: Mutex::new((zeno_core::FilterChain::default(), Vec::new())),
             gain: AtomicF32::new(gain),
             muted: AtomicBool::new(muted),
             peak: AtomicF32::new(0.0),
@@ -173,6 +175,17 @@ impl AudioEngine {
             kind,
             channel,
         });
+    }
+
+    /// Sets a channel's audio filters (gain, gate, compressor, limiter, EQ, noise
+    /// suppression). Cheap to call every frame: the chain is only rebuilt when it changes.
+    pub fn set_filters(&self, id: &str, chain: &zeno_core::FilterChain) {
+        if let Some(c) = self.shared.channels.lock().get(id) {
+            let mut f = c.filters.lock();
+            if f.0 != *chain {
+                *f = (chain.clone(), crate::filters::build_chain(chain));
+            }
+        }
     }
 
     /// Removes a capture channel and closes its device stream.
@@ -282,14 +295,22 @@ fn mix_block(shared: &Shared, frames: usize) -> Vec<f32> {
             ch.gain.get()
         };
         let mut peak = 0.0f32;
-        let mut buf = ch.buffer.lock();
-        let take = n.min(buf.len() - buf.len() % ENGINE_CHANNELS);
-        for (o, s) in out.iter_mut().zip(buf.drain(..take)) {
+        let mut block: Vec<f32> = {
+            let mut buf = ch.buffer.lock();
+            let take = n.min(buf.len() - buf.len() % ENGINE_CHANNELS);
+            buf.drain(..take).collect()
+        };
+        // Filters run pre-fader, in chain order.
+        for f in ch.filters.lock().1.iter_mut() {
+            if f.is_enabled() {
+                f.process(&mut block, ENGINE_RATE);
+            }
+        }
+        for (o, s) in out.iter_mut().zip(block) {
             let v = s * gain;
             peak = peak.max(v.abs());
             *o += v;
         }
-        drop(buf);
         // Meters fall back smoothly instead of flickering to zero between blocks.
         let prev = ch.peak.get();
         ch.peak.set(peak.max(prev * 0.85));
@@ -531,6 +552,20 @@ fn open_stream(kind: &CaptureKind, channel: Arc<Channel>) -> Result<Option<cpal:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_filters_apply_before_the_fader() {
+        let engine = AudioEngine::new_offline();
+        engine.set_channel("mic", CaptureKind::Input(String::new()), 1.0, false);
+        let mut chain = zeno_core::FilterChain::default();
+        let mut gain = zeno_core::FilterDefinition::new(zeno_core::FilterKind::Gain);
+        gain.settings = zeno_core::FilterSettings::Gain { gain_db: -6.0206 };
+        chain.filters.push(gain);
+        engine.set_filters("mic", &chain);
+        engine.push_samples("mic", &[0.5; 960]);
+        let out = engine.mix_now(480);
+        assert!((out[100] - 0.25).abs() < 1e-3, "-6 dB filter halves the signal: {}", out[100]);
+    }
 
     #[test]
     fn mixes_gain_mute_and_master() {

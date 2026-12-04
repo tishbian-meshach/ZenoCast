@@ -6,6 +6,8 @@ use zeno_ui::ZenocastApp;
 #[test]
 pub fn test_streaming_requires_a_stream_key() {
     let mut app = ZenocastApp::new_headless();
+    // Recording and streaming need a license; tests use a throwaway authority.
+    app.license_client = std::sync::Arc::new(zeno_license::LicenseClient::new_mock_valid());
     app.project.settings.output.stream_key.clear();
     app.toggle_streaming();
     assert!(!app.is_streaming, "Streaming without a key must not start");
@@ -20,6 +22,8 @@ pub fn test_unreachable_server_surfaces_an_error() {
     }
     let ctx = egui::Context::default();
     let mut app = ZenocastApp::new_headless();
+    // Recording and streaming need a license; tests use a throwaway authority.
+    app.license_client = std::sync::Arc::new(zeno_license::LicenseClient::new_mock_valid());
     app.project.settings.output.stream_url = "rtmp://127.0.0.1:9/live".into();
     app.project.settings.output.stream_key = "secret-key".into();
     app.project.settings.output.encoder_kind = "libx264".into();

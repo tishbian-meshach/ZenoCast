@@ -476,7 +476,7 @@ impl<Value> Property<Value> {
 impl<Value: Interpolate> Property<Value> {
     /// Evaluates the property value at `time_seconds`.
     ///
-    /// Evaluation order (Section 6):
+    /// Evaluation order:
     /// 1. `Binding` -> uses fallback until live data store is attached
     /// 2. `Expression` -> uses fallback until script engine is evaluated
     /// 3. `Keyframes` -> evaluates interpolated keyframes at `time_seconds`

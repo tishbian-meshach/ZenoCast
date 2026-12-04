@@ -601,3 +601,68 @@ impl AudioFilter for NoiseSuppressionFilter {
         }
     }
 }
+
+/// Builds the live DSP chain for a source's filter list (enabled audio filters, in order).
+pub fn build_chain(chain: &zeno_core::FilterChain) -> Vec<Box<dyn AudioFilter>> {
+    use zeno_core::FilterSettings as S;
+    chain
+        .filters
+        .iter()
+        .filter(|f| f.enabled)
+        .filter_map(|f| -> Option<Box<dyn AudioFilter>> {
+            Some(match &f.settings {
+                S::Gain { gain_db } => Box::new(GainFilter::new(*gain_db)),
+                S::NoiseGate {
+                    threshold_db,
+                    attack_ms,
+                    hold_ms,
+                    release_ms,
+                    reduction_db,
+                } => {
+                    let mut g = NoiseGateFilter::new(*threshold_db);
+                    g.attack_ms = *attack_ms;
+                    g.hold_ms = *hold_ms;
+                    g.release_ms = *release_ms;
+                    g.reduction_db = *reduction_db;
+                    Box::new(g)
+                }
+                S::Compressor {
+                    threshold_db,
+                    ratio,
+                    attack_ms,
+                    release_ms,
+                    makeup_gain_db,
+                } => {
+                    let mut c = CompressorFilter::new(*threshold_db, *ratio);
+                    c.attack_ms = *attack_ms;
+                    c.release_ms = *release_ms;
+                    c.makeup_gain_db = *makeup_gain_db;
+                    Box::new(c)
+                }
+                S::Limiter {
+                    threshold_db,
+                    release_ms,
+                } => {
+                    let mut l = LimiterFilter::new(*threshold_db);
+                    l.release_ms = *release_ms;
+                    Box::new(l)
+                }
+                S::Eq {
+                    low_gain_db,
+                    mid_gain_db,
+                    high_gain_db,
+                } => {
+                    let mut e = EqualizerFilter::new();
+                    e.low_gain_db = *low_gain_db;
+                    e.mid_gain_db = *mid_gain_db;
+                    e.high_gain_db = *high_gain_db;
+                    Box::new(e)
+                }
+                S::NoiseSuppression { suppress_level_db } => {
+                    Box::new(NoiseSuppressionFilter::new(*suppress_level_db))
+                }
+                _ => return None, // video filters
+            })
+        })
+        .collect()
+}

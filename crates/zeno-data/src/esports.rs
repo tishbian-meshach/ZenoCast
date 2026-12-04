@@ -1,6 +1,6 @@
 //! Esports pack: tournament match models, team/roster manager, and broadcast overlay templates.
 //!
-//! Complies with Section 13 M17:
+//! Provides:
 //! - Pre-packaged broadcast motion-graphics templates in `.arx` container format.
 //! - Team & roster manager with esports team presets and player profiles.
 //! - Automatic synchronization into the live reactive `DataStore`.

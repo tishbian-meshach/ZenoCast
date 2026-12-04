@@ -13,6 +13,14 @@ pub enum FormatError {
     #[error("Zip container error: {0}")]
     Zip(#[from] zip::result::ZipError),
 
+    /// An entry is larger than the reader allows (guards against zip bombs).
+    #[error("Entry '{0}' inside the package is too large")]
+    TooLarge(String),
+
+    /// An entry name escapes the package (absolute path or `..`).
+    #[error("Invalid entry name inside the package: '{0}'")]
+    UnsafeEntryName(String),
+
     /// JSON serialization or deserialization failure.
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),

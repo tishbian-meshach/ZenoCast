@@ -7,7 +7,6 @@ license.workspace = true
 description = "Platform-specific Windows API integrations, COM wrappers, and unsafe hooks for Zenocast."
 
 [dependencies]
-parking_lot = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 tracing = { workspace = true }
@@ -32,5 +31,11 @@ windows = { workspace = true, features = [
 ] }
 
 
-[lints]
-workspace = true
+# The one crate allowed to use `unsafe` (Win32 / COM FFI); every block has a SAFETY note.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }

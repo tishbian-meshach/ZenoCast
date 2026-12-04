@@ -642,15 +642,27 @@ impl ZenocastApp {
             form_row(
                 ui,
                 "Access token",
-                Some("Optional. Clients send 'Authorization: Bearer <token>'"),
+                Some("Clients send 'Authorization: Bearer <token>'"),
                 |ui| {
-                    restart |= ui
-                        .add(
-                            theme::text_field(&mut prefs.remote_api_token, CONTROL_W)
-                                .desired_width(CONTROL_W)
-                                .hint_text("No token (local access only)"),
-                        )
-                        .lost_focus();
+                    let shown = format!("{}…", &prefs.remote_api_token.chars().take(8).collect::<String>());
+                    ui.label(RichText::new(shown).monospace().color(TEXT_MUTED));
+                    if crate::icon::IconButton::new(IconKind::Copy)
+                        .ghost(true)
+                        .tooltip("Copy the token")
+                        .show(ui)
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(prefs.remote_api_token.clone());
+                    }
+                    if crate::button::Button::new("Regenerate")
+                        .secondary()
+                        .tooltip("Issue a new token; connected tools must be updated")
+                        .show(ui)
+                        .clicked()
+                    {
+                        prefs.remote_api_token = crate::preferences::generate_token();
+                        restart = true;
+                    }
                 },
             );
             form_row(ui, "Status", None, |ui| match &running {
@@ -658,7 +670,10 @@ impl ZenocastApp {
                     ui.label(RichText::new(format!("Listening on http://{addr}")).color(GREEN_OK));
                 }
                 None if prefs.remote_api_enabled => {
-                    ui.label(RichText::new("Not running (port in use?)").color(RED_LIVE));
+                    ui.label(
+                        RichText::new("Not running (needs an active license, or the port is in use)")
+                            .color(RED_LIVE),
+                    );
                 }
                 None => {
                     ui.label(RichText::new("Off").color(TEXT_MUTED));
@@ -667,14 +682,16 @@ impl ZenocastApp {
         });
         if let Some(addr) = &running {
             section(ui, "Try it", |ui| {
+                let auth = format!("-H 'Authorization: Bearer {}'", prefs.remote_api_token);
+                let json = "-H 'Content-Type: application/json'";
                 let examples = [
-                    format!("curl http://{addr}/api/v1/status"),
+                    format!("curl {auth} http://{addr}/api/v1/status"),
                     format!(
-                        "curl -X POST http://{addr}/api/v1/scene/switch -d '{{\"scene_name\":\"Be Right Back\"}}'"
+                        "curl {auth} {json} -X POST http://{addr}/api/v1/scene/switch -d '{{\"scene_name\":\"Be Right Back\"}}'"
                     ),
-                    format!("curl -X POST http://{addr}/api/v1/record/start"),
+                    format!("curl {auth} {json} -X POST http://{addr}/api/v1/record/start"),
                     format!(
-                        "curl -X POST http://{addr}/api/v1/data/set -d '{{\"path\":\"scoreboard.team1.score\",\"value\":2}}'"
+                        "curl {auth} {json} -X POST http://{addr}/api/v1/data/set -d '{{\"path\":\"match.team1.score\",\"value\":2}}'"
                     ),
                 ];
                 for ex in examples {
@@ -714,12 +731,10 @@ impl ZenocastApp {
     }
 
     fn settings_license(&mut self, ui: &mut Ui) {
-        use zeno_license::{AntiTamperGuard, LicenseState};
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        use zeno_license::LicenseState;
+        let now = zeno_license::now_secs();
         let state = self.license_client.get_state(now);
+        let cert = self.license_client.certificate();
         section(ui, "This device", |ui| {
             form_row(ui, "Status", None, |ui| match &state {
                 LicenseState::Valid { certificate } => {
@@ -734,7 +749,7 @@ impl ZenocastApp {
                     let days = now.saturating_sub(*offline_since_sec) / 86_400;
                     ui.label(
                         RichText::new(format!(
-                            "Offline grace period · {} days left",
+                            "Offline · reconnect within {} days",
                             14u64.saturating_sub(days)
                         ))
                         .color(AMBER_WARN),
@@ -744,26 +759,124 @@ impl ZenocastApp {
                     ui.label(RichText::new(reason.message()).color(RED_LIVE));
                 }
             });
-            if let Some(wm) = AntiTamperGuard::get_watermark_text(&state) {
-                form_row(ui, "Watermark", None, |ui| {
-                    ui.label(RichText::new(wm).color(AMBER_WARN));
+            if let Some(c) = &cert {
+                form_row(ui, "Licensed to", None, |ui| {
+                    ui.label(RichText::new(&c.customer_id).color(TEXT));
+                });
+                form_row(ui, "Expires", None, |ui| {
+                    let text = match c.expires_at {
+                        None => "Never".to_string(),
+                        Some(t) => {
+                            let days = t.saturating_sub(now) / 86_400;
+                            format!("in {days} days")
+                        }
+                    };
+                    ui.label(RichText::new(text).color(TEXT));
                 });
             }
-            form_row(ui, "Device ID", None, |ui| {
-                let fp = zeno_license::get_device_fingerprint();
-                ui.label(
-                    RichText::new(fp.chars().take(16).collect::<String>())
-                        .monospace()
-                        .color(TEXT_MUTED),
+            form_row(
+                ui,
+                "Device ID",
+                Some("Send this to support for an offline activation file"),
+                |ui| {
+                    let fp = self.license_client.device_fingerprint();
+                    ui.label(
+                        RichText::new(format!("{}…", &fp[..16]))
+                            .monospace()
+                            .color(TEXT_MUTED),
+                    );
+                    if crate::icon::IconButton::new(IconKind::Copy)
+                        .ghost(true)
+                        .tooltip("Copy the full device ID")
+                        .show(ui)
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(fp);
+                        self.toasts.info("Device ID copied");
+                    }
+                },
+            );
+        });
+
+        if cert.is_none() {
+            section(ui, "Activate", |ui| {
+                form_row(ui, "License key", None, |ui| {
+                    ui.add(
+                        crate::theme::text_field(&mut self.license_key_input, CONTROL_W)
+                            .hint_text("XXXXX-XXXXX-XXXXX-…"),
+                    );
+                });
+                form_row(ui, "", None, |ui| {
+                    let online = self.license_client.online_activation_available();
+                    if crate::button::Button::new("Activate")
+                        .primary()
+                        .enabled(online && !self.license_key_input.trim().is_empty())
+                        .tooltip(if online {
+                            "Activate this machine online"
+                        } else {
+                            "This build has no license server; use an activation file"
+                        })
+                        .show(ui)
+                        .clicked()
+                    {
+                        match self
+                            .license_client
+                            .activate(&self.license_key_input, zeno_license::now_secs())
+                        {
+                            Ok(()) => {
+                                self.license_key_input.clear();
+                                self.toasts.success("Zenocast is activated", None);
+                            }
+                            Err(e) => self.toasts.error("Activation failed", Some(e)),
+                        }
+                    }
+                    if crate::button::Button::new("Import activation file…")
+                        .secondary()
+                        .show(ui)
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Activation file", &["json", "zcact"])
+                            .pick_file()
+                        {
+                            let result = std::fs::read_to_string(&path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|text| {
+                                    self.license_client
+                                        .import_certificate(&text, zeno_license::now_secs())
+                                });
+                            match result {
+                                Ok(()) => self.toasts.success("Zenocast is activated", None),
+                                Err(e) => self.toasts.error("Activation failed", Some(e)),
+                            }
+                        }
+                    }
+                });
+            });
+        } else {
+            section(ui, "Seat", |ui| {
+                form_row(
+                    ui,
+                    "Move to another machine",
+                    Some("Frees this seat so the key can activate elsewhere"),
+                    |ui| {
+                        if crate::button::Button::new("Deactivate this device")
+                            .secondary()
+                            .show(ui)
+                            .clicked()
+                        {
+                            match self.license_client.deactivate() {
+                                Ok(()) => self.toasts.info("This device was deactivated"),
+                                Err(e) => self.toasts.warn(
+                                    "Deactivated locally",
+                                    Some(format!("The server was not updated: {e}")),
+                                ),
+                            }
+                        }
+                    },
                 );
             });
-            form_row(ui, "", None, |ui| {
-                if ui.button("Deactivate this device").clicked() {
-                    self.license_client.clear_certificate();
-                    self.toasts.info("Device deactivated");
-                }
-            });
-        });
+        }
     }
 }
 

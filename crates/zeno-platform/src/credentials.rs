@@ -1,8 +1,8 @@
-//! Windows Credential Manager integration for secure stream keys, passwords, and tokens.
-
-use parking_lot::RwLock;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+//! Windows Credential Manager storage for secrets (stream keys, tokens).
+//!
+//! On other platforms there is no OS store here: `set_credential` returns an error and
+//! callers keep the secret in their owner-only preferences file instead. Failures are
+//! always reported, never papered over with an in-memory copy that is lost on exit.
 #[cfg(windows)]
 use windows::core::PCWSTR;
 #[cfg(windows)]
@@ -10,10 +10,6 @@ use windows::Win32::Security::Credentials::{
     CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_FLAGS,
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
-
-/// Thread-safe fallback store for headless testing or when the OS Credential Manager is unavailable.
-static IN_MEMORY_STORE: RwLock<Option<HashMap<String, (String, String)>>> = RwLock::new(None);
-static USE_MOCK: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 /// Helper to convert a Rust string to a null-terminated UTF-16 wide string.
@@ -25,28 +21,8 @@ fn to_wide(s: &str) -> Vec<u16> {
 pub struct PlatformCredentialManager;
 
 impl PlatformCredentialManager {
-    /// Enable or disable in-memory mocking (useful for deterministic tests).
-    pub fn set_mock_mode(enabled: bool) {
-        USE_MOCK.store(enabled, Ordering::SeqCst);
-        let mut store = IN_MEMORY_STORE.write();
-        if enabled && store.is_none() {
-            *store = Some(HashMap::new());
-        }
-    }
-
     /// Stores a secret credential under a target key name.
     pub fn set_credential(target_name: &str, user_name: &str, secret: &str) -> Result<(), String> {
-        if USE_MOCK.load(Ordering::SeqCst) {
-            let mut store = IN_MEMORY_STORE.write();
-            if let Some(map) = store.as_mut() {
-                map.insert(
-                    target_name.to_string(),
-                    (user_name.to_string(), secret.to_string()),
-                );
-                return Ok(());
-            }
-        }
-
         #[cfg(windows)]
         {
             let target_wide = to_wide(target_name);
@@ -71,39 +47,18 @@ impl PlatformCredentialManager {
             // SAFETY: CredWriteW writes a valid pointer to CREDENTIALW initialized with valid wide strings
             // and byte buffers within the lifetime of this function call.
             let result = unsafe { CredWriteW(&credential, 0) };
-            if result.is_err() {
-                // If OS credential manager failed (e.g. CI runner), fall back gracefully to in-memory store
-                let mut store = IN_MEMORY_STORE.write();
-                let map = store.get_or_insert_with(HashMap::new);
-                map.insert(
-                    target_name.to_string(),
-                    (user_name.to_string(), secret.to_string()),
-                );
-                return Ok(());
-            }
+            result.map_err(|e| format!("Windows Credential Manager refused the secret: {e}"))
         }
 
         #[cfg(not(windows))]
         {
-            let mut store = IN_MEMORY_STORE.write();
-            store.get_or_insert_with(HashMap::new).insert(
-                target_name.to_string(),
-                (user_name.to_string(), secret.to_string()),
-            );
+            let _ = (target_name, user_name, secret);
+            Err("No OS credential store on this platform".into())
         }
-
-        Ok(())
     }
 
     /// Retrieves a secret credential by target key name.
     pub fn get_credential(target_name: &str) -> Result<Option<String>, String> {
-        if USE_MOCK.load(Ordering::SeqCst) {
-            let store = IN_MEMORY_STORE.read();
-            if let Some(map) = store.as_ref() {
-                return Ok(map.get(target_name).map(|(_, s)| s.clone()));
-            }
-        }
-
         #[cfg(windows)]
         {
             let target_wide = to_wide(target_name);
@@ -144,25 +99,15 @@ impl PlatformCredentialManager {
             }
         }
 
-        // Check in-memory fallback
-        let store = IN_MEMORY_STORE.read();
-        if let Some(map) = store.as_ref() {
-            if let Some((_, secret)) = map.get(target_name) {
-                return Ok(Some(secret.clone()));
-            }
-        }
-
+        #[cfg(not(windows))]
+        let _ = target_name;
         Ok(None)
     }
 
     /// Deletes a stored credential by target key name.
     pub fn delete_credential(target_name: &str) -> Result<bool, String> {
+        #[allow(unused_mut)]
         let mut found = false;
-        if let Some(map) = IN_MEMORY_STORE.write().as_mut() {
-            if map.remove(target_name).is_some() {
-                found = true;
-            }
-        }
 
         #[cfg(windows)]
         {
@@ -174,6 +119,8 @@ impl PlatformCredentialManager {
             }
         }
 
+        #[cfg(not(windows))]
+        let _ = target_name;
         Ok(found)
     }
 }
@@ -182,29 +129,10 @@ impl PlatformCredentialManager {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
     #[test]
-    fn test_mock_credential_manager() {
-        PlatformCredentialManager::set_mock_mode(true);
-        let key = "zenocast_test_stream_key";
-        let secret = "live_secret_key_998877";
-
-        assert_eq!(
-            PlatformCredentialManager::get_credential(key).unwrap(),
-            None
-        );
-
-        PlatformCredentialManager::set_credential(key, "streamer", secret).unwrap();
-        assert_eq!(
-            PlatformCredentialManager::get_credential(key).unwrap(),
-            Some(secret.to_string())
-        );
-
-        let deleted = PlatformCredentialManager::delete_credential(key).unwrap();
-        assert!(deleted);
-        assert_eq!(
-            PlatformCredentialManager::get_credential(key).unwrap(),
-            None
-        );
-        PlatformCredentialManager::set_mock_mode(false);
+    fn non_windows_reports_no_store_instead_of_pretending() {
+        assert!(PlatformCredentialManager::set_credential("zc_test", "u", "s").is_err());
+        assert_eq!(PlatformCredentialManager::get_credential("zc_test").unwrap(), None);
     }
 }

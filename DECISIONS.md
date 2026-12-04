@@ -149,7 +149,7 @@ This log records major architectural and implementation choices, defaults select
   - Implemented RFC 7636 PKCE code verifier and SHA-256 code challenge generation using pure Rust dependencies (`sha2` and `base64`).
   - Added ephemeral `LoopbackAuthListener` for catching OAuth redirects on local TCP ports.
   - `TokenStorage` provides in-memory caching and Windows Credential Manager integration for persistent refresh tokens.
-  - Setup guide documented in `docs/YOUTUBE.md` detailing Google Cloud Console setup, OAuth consent, and credential storage.
+  - (Removed: the YouTube API library was never wired into the app and was deleted; streams reach YouTube over RTMP.)
 - **Preflight Verification & Bitrate Guidance**:
   - `YouTubeBitrateTable` encodes official recommended bitrate ranges across resolutions (4K, 1440p, 1080p, 720p) and frame rates (30 fps vs 60 fps).
   - `PreflightValidator` provides pre-flight checks: signs-in verification, channel live streaming activation, 48 kHz stereo audio enforcement, GOP keyframe duration (1.0s to 4.0s, recommended 2.0s), and bitrate range warnings.

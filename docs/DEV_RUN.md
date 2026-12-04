@@ -44,6 +44,25 @@ Copy-Item dev.toml.example dev.toml
 ```
 
 Available options:
-- `skip_license_check = "true"`: Bypasses license enforcement during local development.
-- `mock_sources = "true"`: Uses synthetic video/camera patterns instead of physical hardware.
-- `default_project = "path/to/project.arxproj"`: Automatically opens the specified project on startup.
+- `license_pubkey = "<64 hex>"`: public key of a development license authority, compiled
+  into dev builds (`ZENOCAST_LICENSE_PUBKEY`).
+- `default_project = "path/to/project.arxproj"`: opens the project on startup.
+
+## Licensing in development
+
+Recording and streaming need an activated license, exactly like a customer build. Use a
+separate development authority (never the production key):
+
+```bash
+# once: create a dev signing seed and note the printed public key
+cargo run -p zeno-license --features issuer --bin zenocast-license -- keygen ~/.zenocast-dev-seed
+# build/run the app with that public key
+export ZENOCAST_LICENSE_PUBKEY=<printed hex>
+cargo run -p zeno-app
+# issue a key and an offline activation file for this machine
+#   (Device ID: Settings > License > copy)
+cargo run -p zeno-license --features issuer --bin zenocast-license -- issue ~/.zenocast-dev-seed me studio
+cargo run -p zeno-license --features issuer --bin zenocast-license -- certify ~/.zenocast-dev-seed <key> <device-id> > dev-activation.json
+```
+
+Then Settings > License > **Import activation file…**.

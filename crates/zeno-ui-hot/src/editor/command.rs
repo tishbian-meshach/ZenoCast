@@ -241,17 +241,26 @@ impl EditorCommand for SetTransformCommand {
 pub struct AddPositionKeyframeCommand {
     layer_id: LayerId,
     keyframe: Keyframe<Vec3>,
+    /// The property before the first execute, restored exactly on undo.
+    before: Option<zeno_core::Property<Vec3>>,
 }
 
 impl AddPositionKeyframeCommand {
     pub fn new(layer_id: LayerId, keyframe: Keyframe<Vec3>) -> Self {
-        Self { layer_id, keyframe }
+        Self {
+            layer_id,
+            keyframe,
+            before: None,
+        }
     }
 }
 
 impl EditorCommand for AddPositionKeyframeCommand {
     fn execute(&mut self, comp: &mut Composition) {
         if let Some(layer) = comp.layers.iter_mut().find(|l| l.id == self.layer_id) {
+            if self.before.is_none() {
+                self.before = Some(layer.transform.position.clone());
+            }
             let mut kfs = layer.transform.position.as_keyframes().to_vec();
             kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
             kfs.push(self.keyframe.clone());
@@ -262,9 +271,9 @@ impl EditorCommand for AddPositionKeyframeCommand {
 
     fn undo(&mut self, comp: &mut Composition) {
         if let Some(layer) = comp.layers.iter_mut().find(|l| l.id == self.layer_id) {
-            let mut kfs = layer.transform.position.as_keyframes().to_vec();
-            kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
-            layer.transform.position = zeno_core::Property::keyframes(kfs);
+            if let Some(before) = self.before.clone() {
+                layer.transform.position = before;
+            }
         }
     }
 
@@ -277,17 +286,26 @@ impl EditorCommand for AddPositionKeyframeCommand {
 pub struct AddOpacityKeyframeCommand {
     layer_id: LayerId,
     keyframe: Keyframe<f32>,
+    /// The property before the first execute, restored exactly on undo.
+    before: Option<zeno_core::Property<f32>>,
 }
 
 impl AddOpacityKeyframeCommand {
     pub fn new(layer_id: LayerId, keyframe: Keyframe<f32>) -> Self {
-        Self { layer_id, keyframe }
+        Self {
+            layer_id,
+            keyframe,
+            before: None,
+        }
     }
 }
 
 impl EditorCommand for AddOpacityKeyframeCommand {
     fn execute(&mut self, comp: &mut Composition) {
         if let Some(layer) = comp.layers.iter_mut().find(|l| l.id == self.layer_id) {
+            if self.before.is_none() {
+                self.before = Some(layer.transform.opacity_percent.clone());
+            }
             let mut kfs = layer.transform.opacity_percent.as_keyframes().to_vec();
             kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
             kfs.push(self.keyframe.clone());
@@ -298,9 +316,9 @@ impl EditorCommand for AddOpacityKeyframeCommand {
 
     fn undo(&mut self, comp: &mut Composition) {
         if let Some(layer) = comp.layers.iter_mut().find(|l| l.id == self.layer_id) {
-            let mut kfs = layer.transform.opacity_percent.as_keyframes().to_vec();
-            kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
-            layer.transform.opacity_percent = zeno_core::Property::keyframes(kfs);
+            if let Some(before) = self.before.clone() {
+                layer.transform.opacity_percent = before;
+            }
         }
     }
 
@@ -361,17 +379,26 @@ pub enum AnimProperty {
 pub struct AddScaleKeyframeCommand {
     layer_id: LayerId,
     keyframe: Keyframe<Vec3>,
+    /// The property before the first execute, restored exactly on undo.
+    before: Option<zeno_core::Property<Vec3>>,
 }
 
 impl AddScaleKeyframeCommand {
     pub fn new(layer_id: LayerId, keyframe: Keyframe<Vec3>) -> Self {
-        Self { layer_id, keyframe }
+        Self {
+            layer_id,
+            keyframe,
+            before: None,
+        }
     }
 }
 
 impl EditorCommand for AddScaleKeyframeCommand {
     fn execute(&mut self, comp: &mut Composition) {
         if let Some(layer) = comp.layers.iter_mut().find(|l| l.id == self.layer_id) {
+            if self.before.is_none() {
+                self.before = Some(layer.transform.scale_percent.clone());
+            }
             let mut kfs = layer.transform.scale_percent.as_keyframes().to_vec();
             kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
             kfs.push(self.keyframe.clone());
@@ -382,9 +409,9 @@ impl EditorCommand for AddScaleKeyframeCommand {
 
     fn undo(&mut self, comp: &mut Composition) {
         if let Some(layer) = comp.layers.iter_mut().find(|l| l.id == self.layer_id) {
-            let mut kfs = layer.transform.scale_percent.as_keyframes().to_vec();
-            kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
-            layer.transform.scale_percent = zeno_core::Property::keyframes(kfs);
+            if let Some(before) = self.before.clone() {
+                layer.transform.scale_percent = before;
+            }
         }
     }
 
@@ -397,17 +424,26 @@ impl EditorCommand for AddScaleKeyframeCommand {
 pub struct AddRotationKeyframeCommand {
     layer_id: LayerId,
     keyframe: Keyframe<Vec3>,
+    /// The property before the first execute, restored exactly on undo.
+    before: Option<zeno_core::Property<Vec3>>,
 }
 
 impl AddRotationKeyframeCommand {
     pub fn new(layer_id: LayerId, keyframe: Keyframe<Vec3>) -> Self {
-        Self { layer_id, keyframe }
+        Self {
+            layer_id,
+            keyframe,
+            before: None,
+        }
     }
 }
 
 impl EditorCommand for AddRotationKeyframeCommand {
     fn execute(&mut self, comp: &mut Composition) {
         if let Some(layer) = comp.layers.iter_mut().find(|l| l.id == self.layer_id) {
+            if self.before.is_none() {
+                self.before = Some(layer.transform.rotation_degrees.clone());
+            }
             let mut kfs = layer.transform.rotation_degrees.as_keyframes().to_vec();
             kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
             kfs.push(self.keyframe.clone());
@@ -418,9 +454,9 @@ impl EditorCommand for AddRotationKeyframeCommand {
 
     fn undo(&mut self, comp: &mut Composition) {
         if let Some(layer) = comp.layers.iter_mut().find(|l| l.id == self.layer_id) {
-            let mut kfs = layer.transform.rotation_degrees.as_keyframes().to_vec();
-            kfs.retain(|k| (k.time_seconds - self.keyframe.time_seconds).abs() > 1e-4);
-            layer.transform.rotation_degrees = zeno_core::Property::keyframes(kfs);
+            if let Some(before) = self.before.clone() {
+                layer.transform.rotation_degrees = before;
+            }
         }
     }
 
@@ -460,8 +496,9 @@ impl EditorCommand for DeleteKeyframeCommand {
                         .iter()
                         .position(|k| (k.time_seconds - self.time).abs() < 1e-3)
                     {
-                        self.deleted_vec = Some(kfs.remove(pos));
-                        layer.transform.position = zeno_core::Property::keyframes(kfs);
+                        let removed = kfs.remove(pos);
+                        layer.transform.position = keyframes_or_constant(kfs, removed.value.clone());
+                        self.deleted_vec = Some(removed);
                     }
                 }
                 AnimProperty::Scale => {
@@ -470,8 +507,9 @@ impl EditorCommand for DeleteKeyframeCommand {
                         .iter()
                         .position(|k| (k.time_seconds - self.time).abs() < 1e-3)
                     {
-                        self.deleted_vec = Some(kfs.remove(pos));
-                        layer.transform.scale_percent = zeno_core::Property::keyframes(kfs);
+                        let removed = kfs.remove(pos);
+                        layer.transform.scale_percent = keyframes_or_constant(kfs, removed.value.clone());
+                        self.deleted_vec = Some(removed);
                     }
                 }
                 AnimProperty::Rotation => {
@@ -480,8 +518,9 @@ impl EditorCommand for DeleteKeyframeCommand {
                         .iter()
                         .position(|k| (k.time_seconds - self.time).abs() < 1e-3)
                     {
-                        self.deleted_vec = Some(kfs.remove(pos));
-                        layer.transform.rotation_degrees = zeno_core::Property::keyframes(kfs);
+                        let removed = kfs.remove(pos);
+                        layer.transform.rotation_degrees = keyframes_or_constant(kfs, removed.value.clone());
+                        self.deleted_vec = Some(removed);
                     }
                 }
                 AnimProperty::Opacity => {
@@ -490,8 +529,9 @@ impl EditorCommand for DeleteKeyframeCommand {
                         .iter()
                         .position(|k| (k.time_seconds - self.time).abs() < 1e-3)
                     {
-                        self.deleted_f32 = Some(kfs.remove(pos));
-                        layer.transform.opacity_percent = zeno_core::Property::keyframes(kfs);
+                        let removed = kfs.remove(pos);
+                        layer.transform.opacity_percent = keyframes_or_constant(kfs, removed.value.clone());
+                        self.deleted_f32 = Some(removed);
                     }
                 }
             }
@@ -793,5 +833,15 @@ impl EditorCommand for SetKeyframeEasingCommand {
 
     fn description(&self) -> &str {
         "Change Keyframe Easing"
+    }
+}
+
+/// A keyframe track, or a constant when no keyframes remain: an empty track has no value
+/// and must never be stored.
+fn keyframes_or_constant<T: Clone>(kfs: Vec<Keyframe<T>>, last: T) -> zeno_core::Property<T> {
+    if kfs.is_empty() {
+        zeno_core::Property::constant(last)
+    } else {
+        zeno_core::Property::keyframes(kfs)
     }
 }

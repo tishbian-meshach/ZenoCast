@@ -1,15 +1,16 @@
-//! License token models, cryptographic certificate verification, and licensing state machine.
+//! License keys, device certificates and the license state machine.
 //!
-//! Adheres strictly to Section 16 specification:
-//! - Ed25519 offline verification against embedded server public key.
-//! - Grace period offline operation (14 days default).
-//! - Clean degradation to Restricted mode without data destruction.
+//! - Keys and certificates are Ed25519-signed by the license authority and verified against
+//!   the public key compiled into the app.
+//! - A certificate is bound to one device fingerprint.
+//! - Without a heartbeat for 72 h the license enters a grace period; after 14 days output
+//!   is disabled. Projects and editing always keep working.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::base32::{decode_grouped, encode_grouped};
-use crate::ed25519::verify_signature;
+use crate::crypto::verify;
 
 /// Commercial edition tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,7 +91,7 @@ impl LicenseKey {
         let Ok(payload_bytes) = serde_json::to_vec(&self.payload) else {
             return false;
         };
-        verify_signature(server_pubkey, &payload_bytes, &self.signature)
+        verify(server_pubkey, &payload_bytes, &self.signature)
     }
 }
 
@@ -106,6 +107,27 @@ pub struct LicenseCertificate {
     pub issued_at: u64,
     #[serde(with = "signature_serde")]
     pub server_signature: [u8; 64],
+}
+
+impl LicenseCertificate {
+    /// The exact bytes the authority signs (see docs/LICENSE_API.md).
+    pub fn signed_bytes(&self) -> Option<Vec<u8>> {
+        serde_json::to_vec(&(
+            &self.license_id,
+            &self.customer_id,
+            &self.edition,
+            &self.features,
+            &self.expires_at,
+            &self.device_fingerprint,
+            &self.issued_at,
+        ))
+        .ok()
+    }
+
+    /// Whether the certificate grants `feature` (see [`features`]).
+    pub fn has_feature(&self, feature: u64) -> bool {
+        self.features & feature == feature
+    }
 }
 
 mod signature_serde {
@@ -137,8 +159,11 @@ mod signature_serde {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RestrictedReason {
     NoActivation,
+    /// This build has no license public key compiled in.
+    NotConfigured,
     Expired,
-    TamperDetected,
+    /// The system clock is earlier than a time this machine has already seen.
+    ClockRollback,
     SeatRevoked,
     GracePeriodExpired,
     InvalidSignature,
@@ -149,8 +174,11 @@ impl RestrictedReason {
     pub fn message(&self) -> &'static str {
         match self {
             Self::NoActivation => "Zenocast has not been activated on this machine.",
+            Self::NotConfigured => "This build of Zenocast cannot validate licenses.",
             Self::Expired => "Your license subscription has expired.",
-            Self::TamperDetected => "Security integrity anomaly detected. Output pipeline locked.",
+            Self::ClockRollback => {
+                "The system clock is set earlier than expected. Correct the date and time."
+            }
             Self::SeatRevoked => "This machine seat was deactivated from the portal.",
             Self::GracePeriodExpired => {
                 "Offline grace period (14 days) exceeded. Please reconnect."
@@ -209,22 +237,11 @@ impl LicenseState {
             };
         }
 
-        // 2. Verify cryptographic signature
-        let Ok(data_to_verify) = serde_json::to_vec(&(
-            &cert.license_id,
-            &cert.customer_id,
-            &cert.edition,
-            &cert.features,
-            &cert.expires_at,
-            &cert.device_fingerprint,
-            &cert.issued_at,
-        )) else {
-            return Self::Restricted {
-                reason: RestrictedReason::InvalidSignature,
-            };
-        };
-
-        if !verify_signature(server_pubkey, &data_to_verify, &cert.server_signature) {
+        // 2. Verify the authority's signature
+        let signed_ok = cert
+            .signed_bytes()
+            .is_some_and(|b| verify(server_pubkey, &b, &cert.server_signature));
+        if !signed_ok {
             return Self::Restricted {
                 reason: RestrictedReason::InvalidSignature,
             };

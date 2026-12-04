@@ -9,15 +9,11 @@ description = "Hardware encoding, RTMP/SRT streaming, and recording pipeline for
 [dependencies]
 wgpu = { workspace = true }
 bytemuck = { workspace = true }
-crossbeam-channel = { workspace = true }
 parking_lot = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 uuid = { workspace = true }
-sha2 = "0.10"
-base64 = "0.22"
 zeno-platform = { path = "../zeno-platform" }
 
 [features]
@@ -28,14 +24,6 @@ spout = []
 [dev-dependencies]
 zeno-core = { path = "../zeno-core" }
 tempfile = { workspace = true }
-
-[[test]]
-name = "output_pipeline_test"
-path = "../../tests/output_pipeline_test.rs"
-
-[[test]]
-name = "youtube_integration_test"
-path = "../../tests/youtube_integration_test.rs"
 
 [[test]]
 name = "hardening_test"

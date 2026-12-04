@@ -1,8 +1,9 @@
 # Zenocast Remote Control API
 
 Zenocast runs a small HTTP + WebSocket server for Stream Deck, Bitfocus Companion, score
-tools and scripts. It is on by default at `http://127.0.0.1:4466` (loopback only) and is
-configured in **Settings → Remote Control** (enable/disable, port, optional token).
+tools and scripts. It runs at `http://127.0.0.1:4466` (loopback only) while the license
+includes the Control API, and is configured in **Settings → Remote Control** (enable/disable,
+port, access token).
 
 How it works:
 
@@ -12,18 +13,29 @@ How it works:
 - Status endpoints and WebSocket events report the studio's **real** state (the scene actually
   on program, whether a stream is actually running).
 - Every route is available as `/api/v1/<route>` and, for older clients, `/<route>`.
-- All responses are JSON and include `Access-Control-Allow-Origin: *`.
+- All responses are JSON.
 
-## Authentication
+## Authentication and security
 
-Off by default. When a token is set in Settings, send it with every request:
+A random 256-bit access token is generated on first run (Settings → Remote Control: copy or
+regenerate). Send it with every request, including the WebSocket upgrade:
 
 ```http
 Authorization: Bearer <token>
 ```
 
-or as a query parameter: `http://127.0.0.1:4466/api/v1/status?token=<token>`.
-Requests without it get `401 {"error": "Unauthorized"}`.
+Requests without it get `401 {"error": "Unauthorized"}`. Query-string tokens are not
+accepted (they leak into logs and history).
+
+The API is for local tools, not web pages. To stop a malicious site from driving your show
+through your browser, the server:
+
+- rejects any request carrying browser markers (`Origin`, or `Sec-Fetch-Site` other than
+  `none`) with `403`, and sends no CORS headers;
+- accepts only `Host: 127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (blocks DNS
+  rebinding);
+- requires `Content-Type: application/json` on every POST (`415` otherwise);
+- limits concurrent connections (32) and WebSocket clients (16).
 
 ## Endpoints
 
@@ -61,7 +73,7 @@ The starter project uses `match.title`, `match.team1.name`, `match.team1.score`,
 
 ## WebSocket events
 
-Connect to `ws://127.0.0.1:4466/ws` (add `?token=` if a token is set). Events are JSON text
+Connect to `ws://127.0.0.1:4466/ws` with the `Authorization` header. Events are JSON text
 frames of the form `{"event": "...", "data": {...}}`:
 
 | Event | Data |
@@ -75,7 +87,8 @@ frames of the form `{"event": "...", "data": {...}}`:
 
 ## Bitfocus Companion / Stream Deck
 
-Add an **HTTP: Generic** connection to `http://127.0.0.1:4466` and use POST actions, e.g.
+Add an **HTTP: Generic** connection to `http://127.0.0.1:4466` with the headers
+`Authorization: Bearer <token>` and `Content-Type: application/json`, and use POST actions, e.g.
 **Score +1** → `/api/v1/data/set`, **Take Live scene** → `/api/v1/scene/switch`,
 **Go live** → `/api/v1/stream/start`. Use the WebSocket for tally (`scene_change`,
 `stream_status`, `record_status`).

@@ -55,6 +55,9 @@ impl ArxPackage {
     }
 
     /// Read and unpack an `.arx` package from any seekable reader.
+    ///
+    /// Packages are untrusted input: entry sizes are capped while decompressing (zip
+    /// bombs) and asset names may not contain absolute paths or `..`.
     pub fn read<R: Read + Seek>(reader: R) -> Result<Self, FormatError> {
         let mut archive = ZipArchive::new(reader)?;
 
@@ -63,9 +66,7 @@ impl ArxPackage {
             let mut file = archive
                 .by_name("manifest.json")
                 .map_err(|_| FormatError::MissingEntry("manifest.json".to_string()))?;
-            let mut buf = String::new();
-            file.read_to_string(&mut buf)?;
-            buf
+            read_limited_string(&mut file, "manifest.json", MAX_JSON_BYTES)?
         };
 
         let raw_manifest: serde_json::Value = serde_json::from_str(&manifest_content)?;
@@ -92,9 +93,7 @@ impl ArxPackage {
             let mut file = archive
                 .by_name("scene.json")
                 .map_err(|_| FormatError::MissingEntry("scene.json".to_string()))?;
-            let mut buf = String::new();
-            file.read_to_string(&mut buf)?;
-            buf
+            read_limited_string(&mut file, "scene.json", MAX_JSON_BYTES)?
         };
 
         let mut scene_json: serde_json::Value = serde_json::from_str(&scene_content)?;
@@ -109,19 +108,28 @@ impl ArxPackage {
         // 4. Read thumbnail.png if present
         let mut thumbnail = None;
         if let Ok(mut thumb_file) = archive.by_name("thumbnail.png") {
-            let mut thumb_bytes = Vec::new();
-            thumb_file.read_to_end(&mut thumb_bytes)?;
-            thumbnail = Some(thumb_bytes);
+            thumbnail = Some(read_limited(
+                &mut thumb_file,
+                "thumbnail.png",
+                MAX_ASSET_BYTES,
+            )?);
         }
 
         // 5. Read all files under assets/
         let mut assets = HashMap::new();
+        let mut total: u64 = 0;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
-            let name = entry.name().to_string();
+            let name = entry.name()?.to_string();
             if name.starts_with("assets/") && !name.ends_with('/') {
-                let mut data = Vec::new();
-                entry.read_to_end(&mut data)?;
+                if !is_safe_entry_name(&name) {
+                    return Err(FormatError::UnsafeEntryName(name));
+                }
+                let data = read_limited(&mut entry, &name, MAX_ASSET_BYTES)?;
+                total += data.len() as u64;
+                if total > MAX_TOTAL_BYTES {
+                    return Err(FormatError::TooLarge(name));
+                }
                 assets.insert(name, data);
             }
         }
@@ -258,4 +266,35 @@ impl ArxPackage {
         let pkg = Self::open(path)?;
         Ok(pkg.validate())
     }
+}
+
+/// Largest manifest / scene JSON accepted.
+const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest single asset accepted.
+const MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
+/// Largest total of all assets accepted.
+const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Reads at most `limit` bytes; more means the entry is rejected (declared sizes can lie).
+fn read_limited<R: Read>(r: &mut R, name: &str, limit: u64) -> Result<Vec<u8>, FormatError> {
+    let mut data = Vec::new();
+    r.take(limit + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err(FormatError::TooLarge(name.to_string()));
+    }
+    Ok(data)
+}
+
+fn read_limited_string<R: Read>(r: &mut R, name: &str, limit: u64) -> Result<String, FormatError> {
+    String::from_utf8(read_limited(r, name, limit)?).map_err(|e| {
+        FormatError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    })
+}
+
+/// Relative, forward-slash path with no `..`, root, drive or backslash components.
+fn is_safe_entry_name(name: &str) -> bool {
+    !name.starts_with('/')
+        && !name.contains('\\')
+        && !name.contains(':')
+        && name.split('/').all(|c| c != ".." && c != "." && !c.is_empty())
 }

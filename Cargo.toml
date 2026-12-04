@@ -48,7 +48,7 @@ glam = { version = "0.29", features = ["serde", "bytemuck"] }
 thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.8", default-features = false, features = ["deflate"] }
 clap = { version = "4.5", features = ["derive"] }
 tempfile = "3.13"
 proptest = "1.6"
@@ -70,7 +70,7 @@ resvg = "0.37"
 usvg = "0.37"
 
 [workspace.lints.rust]
-unsafe_code = "allow" # Restricted per rule 4 to zeno-platform and FFI glue
+unsafe_code = "deny" # zeno-platform (OS FFI) opts out in its own [lints]; hot-reload exports allow it locally
 
 [workspace.lints.clippy]
 all = "warn"

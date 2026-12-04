@@ -25,6 +25,19 @@ pub enum PickPurpose {
     SaveProjectAs,
     ImportGraphic,
     LinkSpreadsheet,
+    OpenGraphic,
+    ExportGraphic,
+}
+
+/// Bundled graphic templates: next to the executable, or in the source tree when developing.
+fn templates_dir() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    [
+        exe_dir.join("templates").join("esports"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../templates/esports"),
+    ]
+    .into_iter()
+    .find(|d| d.is_dir())
 }
 
 /// A native file dialog running on a helper thread so the engine keeps ticking.
@@ -113,15 +126,23 @@ impl ZenocastApp {
             return;
         }
         let (tx, rx) = channel();
-        let start_dir = self
-            .project_path
-            .as_ref()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let start_dir = if purpose == PickPurpose::OpenGraphic {
+            templates_dir()
+        } else {
+            self.project_path
+                .as_ref()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        };
+        let graphic_name = format!("{}.arx", self.overlay_editor.name);
         let file_name = format!("{}.arxproj", self.project_title());
         let spawned = std::thread::Builder::new()
             .name("zc-file-dialog".into())
             .spawn(move || {
-                let mut dialog = if purpose == PickPurpose::LinkSpreadsheet {
+                let mut dialog = if matches!(purpose, PickPurpose::OpenGraphic | PickPurpose::ExportGraphic) {
+                    rfd::FileDialog::new()
+                        .add_filter("Zenocast Graphic", &["arx"])
+                        .add_filter("All Files", &["*"])
+                } else if purpose == PickPurpose::LinkSpreadsheet {
                     rfd::FileDialog::new()
                         .add_filter("Spreadsheet", &["xlsx", "xlsm", "csv", "tsv"])
                         .add_filter("All Files", &["*"])
@@ -140,7 +161,9 @@ impl ZenocastApp {
                 let picked = match purpose {
                     PickPurpose::OpenProject
                     | PickPurpose::ImportGraphic
-                    | PickPurpose::LinkSpreadsheet => dialog.pick_file(),
+                    | PickPurpose::LinkSpreadsheet
+                    | PickPurpose::OpenGraphic => dialog.pick_file(),
+                    PickPurpose::ExportGraphic => dialog.set_file_name(&graphic_name).save_file(),
                     PickPurpose::SaveProjectAs => dialog.set_file_name(&file_name).save_file(),
                 };
                 let _ = tx.send(picked);
@@ -249,6 +272,35 @@ impl ZenocastApp {
         self.spawn_pick(PickPurpose::LinkSpreadsheet);
     }
 
+    /// Opens a `.arx` graphic (e.g. a bundled template) in the Overlay Editor.
+    pub fn open_graphic(&mut self, path: &std::path::Path) {
+        match crate::editor::state::OverlayEditor::load_from_arx(path) {
+            Ok(editor) => {
+                self.overlay_editor = editor;
+                self.overlay_live.cue = None;
+                self.app_mode = AppMode::EditOverlay;
+                self.toasts
+                    .success(format!("Opened {}", self.overlay_editor.name), None);
+            }
+            Err(e) => self
+                .toasts
+                .error("Could not open the graphic", Some(e.to_string())),
+        }
+    }
+
+    /// Saves the Overlay Editor's graphic as a `.arx` package.
+    pub fn export_graphic(&mut self, path: &std::path::Path) {
+        match self.overlay_editor.save_to_arx(path) {
+            Ok(()) => self.toasts.success(
+                "Graphic exported",
+                Some(path.display().to_string()),
+            ),
+            Err(e) => self
+                .toasts
+                .error("Could not export the graphic", Some(e.to_string())),
+        }
+    }
+
     /// File › Save As.
     pub fn request_save_project_as(&mut self) {
         self.spawn_pick(PickPurpose::SaveProjectAs);
@@ -309,6 +361,8 @@ impl ZenocastApp {
                 PickPurpose::SaveProjectAs => self.save_project_with_feedback(path),
                 PickPurpose::ImportGraphic => self.import_graphic(&path),
                 PickPurpose::LinkSpreadsheet => self.link_data_feed(path),
+                PickPurpose::OpenGraphic => self.open_graphic(&path),
+                PickPurpose::ExportGraphic => self.export_graphic(&path),
             }
         }
     }
@@ -478,6 +532,14 @@ impl ZenocastApp {
                 self.request_save_project_as();
             }
             ui.separator();
+            if ui.button("Open Graphic (.arx)…").clicked() {
+                ui.close_menu();
+                self.spawn_pick(PickPurpose::OpenGraphic);
+            }
+            if ui.button("Export Graphic (.arx)…").clicked() {
+                ui.close_menu();
+                self.spawn_pick(PickPurpose::ExportGraphic);
+            }
             if ui.button("Import Lottie or PSD…").clicked() {
                 ui.close_menu();
                 self.request_import_graphic();

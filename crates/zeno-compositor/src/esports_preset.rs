@@ -1,6 +1,6 @@
 //! One-click tournament broadcast scene set generator.
 //!
-//! Complies with Section 13 M17:
+//! Provides:
 //! "One-click scene set generation. Accept: a full tournament stream setup can be created in under 10 minutes from a clean install."
 
 use crate::compositor::SceneCompositor;

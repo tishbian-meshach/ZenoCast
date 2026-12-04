@@ -29,7 +29,7 @@ pub fn get_script_runtime() -> &'static ScriptRuntime {
     SCRIPT_RUNTIME.get_or_init(ScriptRuntime::new)
 }
 
-/// Evaluates a property of type `f32` following Section 6 resolution order.
+/// Evaluates a property of type `f32` (binding, expression, keyframes, constant).
 fn resolve_f32(prop: &Property<f32>, data: Option<&DataSnapshot>, t: f64) -> f32 {
     match prop {
         Property::Constant(v) => *v,
@@ -57,7 +57,7 @@ fn resolve_f32(prop: &Property<f32>, data: Option<&DataSnapshot>, t: f64) -> f32
     }
 }
 
-/// Evaluates a property of type `String` following Section 6 resolution order.
+/// Evaluates a property of type `String` (binding, expression, keyframes, constant).
 fn resolve_string(prop: &Property<String>, data: Option<&DataSnapshot>, t: f64) -> String {
     match prop {
         Property::Constant(v) => v.clone(),
@@ -86,7 +86,7 @@ fn resolve_string(prop: &Property<String>, data: Option<&DataSnapshot>, t: f64) 
     }
 }
 
-/// Evaluates a property of type `Vec2` following Section 6 resolution order.
+/// Evaluates a property of type `Vec2` (binding, expression, keyframes, constant).
 fn resolve_vec2(prop: &Property<Vec2>, data: Option<&DataSnapshot>, t: f64) -> Vec2 {
     match prop {
         Property::Constant(v) => *v,
@@ -102,7 +102,7 @@ fn resolve_vec2(prop: &Property<Vec2>, data: Option<&DataSnapshot>, t: f64) -> V
     }
 }
 
-/// Evaluates a property of type `Vec3` following Section 6 resolution order.
+/// Evaluates a property of type `Vec3` (binding, expression, keyframes, constant).
 fn resolve_vec3(prop: &Property<Vec3>, data: Option<&DataSnapshot>, t: f64) -> Vec3 {
     match prop {
         Property::Constant(v) => *v,
@@ -118,7 +118,7 @@ fn resolve_vec3(prop: &Property<Vec3>, data: Option<&DataSnapshot>, t: f64) -> V
     }
 }
 
-/// Evaluates a property of type `Color` following Section 6 resolution order.
+/// Evaluates a property of type `Color` (binding, expression, keyframes, constant).
 fn resolve_color(prop: &Property<Color>, data: Option<&DataSnapshot>, t: f64) -> Color {
     match prop {
         Property::Constant(v) => *v,
@@ -150,7 +150,7 @@ fn resolve_color(prop: &Property<Color>, data: Option<&DataSnapshot>, t: f64) ->
 
 /// Pure evaluation function transforming a Composition at a specific timestamp into a `ResolvedFrame`.
 ///
-/// Complies with Section 6 resolution order:
+/// Resolution order:
 /// 1. `Binding`
 /// 2. `Expression`
 /// 3. `Keyframes`
@@ -641,7 +641,7 @@ pub fn evaluate(
     }
     resolved_layers.extend(repeater_instances);
 
-    // Section 13 M13: Depth sorting rules (layer order plus per-layer depth)
+    // Depth sorting (layer order plus per-layer depth)
     let has_3d = resolved_layers.iter().any(|l| l.is_3d) || is_perspective;
     if has_3d {
         let mut indexed_layers: Vec<(usize, f32, ResolvedLayer)> = resolved_layers

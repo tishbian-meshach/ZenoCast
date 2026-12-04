@@ -1,6 +1,6 @@
 # Zenocast Licensing Server API Specification
 
-This document defines the HTTP REST API implemented by the `arena-license-server` authority. It manages Ed25519 offline license verification, device activations, heartbeat renewals, multi-seat allocations, and administrative revocations for Zenocast per Section 16 of the Zenocast specification.
+This document defines the HTTP API a Zenocast license server must implement (activation, heartbeat, deactivation, revocation) and how the app uses it. The server itself is not part of this repository; `zeno-license` (feature `issuer`) contains an in-memory reference implementation of its signing rules used by the tests and the `zenocast-license` vendor tool.
 
 ---
 
@@ -160,12 +160,39 @@ Blocks a compromised or chargebacked license key globally.
 
 ---
 
-## 4. Client Hardening & Enforcement Policy
+## 4. Client Behaviour (Zenocast app)
 
-1. **Restricted Mode**: When a license is invalid, expired beyond 14 days, or tampered with:
-   - The UI and motion-graphics editor remain fully functional so customers never lose access to project files.
-   - The broadcast output pipeline (hardware encoder, RTMP/SRT streaming, and disk recording) is gated and disabled.
-   - An on-screen warning banner is rendered over preview buses.
-2. **Anti-Tamper & Anti-Debug**:
-   - Win32 `IsDebuggerPresent` check and code segment memory hash self-checks execute at random session intervals.
-   - Any detected modification immediately locks output pipeline and displays `"ZENOCAST RESTRICTED MODE - TAMPER DETECTED"`.
+**Build configuration** (compile-time environment variables):
+
+| Variable | Purpose |
+| :--- | :--- |
+| `ZENOCAST_LICENSE_PUBKEY` | 64-hex Ed25519 public key of this authority. Without it the build validates nothing and output stays disabled. |
+| `ZENOCAST_LICENSE_SERVER` | `https://` base URL of this API. Without it, only offline activation files work. |
+
+The client never contains the signing key or any issuing code; signing lives behind the
+`issuer` feature of `zeno-license` (the `zenocast-license` vendor tool and tests).
+
+**Verification**: Ed25519 (`ed25519-dalek`, `verify_strict`) over the exact bytes listed
+above. Keys are checked offline before activation; certificates are checked against the
+device fingerprint (salted SHA-256 of the OS machine ID: `MachineGuid`, `/etc/machine-id` or
+`IOPlatformUUID`) on every check.
+
+**Activation**: Settings → License → paste the key → *Activate* (`POST /activate`).
+**Offline activation**: the customer copies the *Device ID*; the vendor runs
+`zenocast-license certify <seed> <key> <device-id>` and sends the resulting JSON, which the
+customer imports with *Import activation file…*. Offline certificates are valid until they
+expire and need no heartbeat.
+
+**Heartbeat**: at start and every 24 h (`POST /heartbeat`). `403`/`404` removes the local
+activation (revoked seat); network failures keep it and the grace period applies (72 h
+without contact → grace, 14 days → restricted).
+
+**Storage**: `license.json` in the config directory (owner-only `0600` on Unix), holding the
+key, certificate, last heartbeat and the latest time seen. Editing it cannot grant a license
+because everything is re-verified. A system clock more than 48 h earlier than the latest time
+seen restricts output (clock-rollback protection).
+
+**Enforcement**: projects, editing and the Control Room always work. Recording and streaming
+need a valid or grace-period license; output above 1080p needs `FEATURE_4K`, SRT needs
+`FEATURE_SRT`, and the remote control API needs `FEATURE_CONTROL_API`. Trial certificates burn
+`ZENOCAST TRIAL - FOR EVALUATION ONLY` into every recorded and streamed frame.
