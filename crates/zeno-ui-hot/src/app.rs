@@ -1004,6 +1004,43 @@ impl ZenocastApp {
         registry.register_with_refs(backend, refs);
     }
 
+    /// Live preview while typing in place: re-renders the source's text without touching the
+    /// project. `None` restores what the project holds (cancel).
+    pub fn preview_inline_text(&mut self, id: &str, text: Option<&str>) {
+        let (Some(device), Some(queue)) = (self.wgpu_device.clone(), self.wgpu_queue.clone())
+        else {
+            return;
+        };
+        let Some(d) = self
+            .project
+            .editable_sources(self.studio_mode)
+            .into_iter()
+            .find(|s| s.id == id)
+        else {
+            return;
+        };
+        let text = match text {
+            Some(t) => t.to_string(),
+            None => {
+                self.text_binding_cache.remove(d.underlying_source_id());
+                crate::live_graph::resolve_template(&d.settings.text, &self.data_store)
+            }
+        };
+        let props = zeno_media::SourceProperties::Text {
+            text,
+            font_family: d.settings.font_family.clone(),
+            font_size: d.settings.font_size,
+            color: d.settings.color,
+        };
+        if let Some(src) = self
+            .source_registry
+            .write()
+            .get_mut(string_to_source_id(d.underlying_source_id()))
+        {
+            let _ = src.update_properties(&props, &device, &queue);
+        }
+    }
+
     /// Applies text typed in place on a monitor (double-click a Text source). Undoable.
     pub fn apply_inline_text(&mut self, id: &str, text: String) {
         let Some(d) = self
@@ -2919,7 +2956,7 @@ impl ZenocastApp {
             // Any focused text field swallows plain-key shortcuts (Delete, Space, T, R…).
             let text_editing_active = self.rename_scene_id.is_some() || ctx.wants_keyboard_input();
             let modal_open = self.show_settings
-                || crate::controls::inline_edit_active(ctx)
+                || crate::inline_text::active(ctx)
                 || self.source_dialog.is_open()
                 || self.filter_dialog.is_open()
                 || self.chrome.confirm.is_some()
@@ -3316,11 +3353,14 @@ impl ZenocastApp {
         if trigger_snapshot_undo {
             self.studio_snapshot_for_undo();
         }
-        let inline_commit = ctx.data_mut(|d| {
-            d.remove_temp::<(String, String)>(egui::Id::new(crate::dock::INLINE_TEXT_COMMIT))
+        let inline_msg = ctx.data_mut(|d| {
+            d.remove_temp::<(String, String, u8)>(egui::Id::new(crate::dock::INLINE_TEXT_COMMIT))
         });
-        if let Some((id, text)) = inline_commit {
-            self.apply_inline_text(&id, text);
+        match inline_msg {
+            Some((id, text, 0)) => self.preview_inline_text(&id, Some(&text)),
+            Some((id, text, 1)) => self.apply_inline_text(&id, text),
+            Some((id, _, _)) => self.preview_inline_text(&id, None),
+            None => {}
         }
         if let Some(ref rem_id) = trigger_remove_source {
             let is_locked = self

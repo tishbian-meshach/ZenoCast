@@ -12,9 +12,6 @@ use crate::theme::{
 };
 use crate::transform_gizmo::{TransformGizmoEvent, TransformGizmoItem};
 
-/// In-place text editing key for the Overlay Editor canvas.
-const INLINE_TEXT_KEY: &str = "zc_inline_text_overlay";
-
 /// Renders the central motion graphics canvas with interactive transform gizmos.
 pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
     ui.vertical(|ui| {
@@ -348,15 +345,30 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
             editor.composition.height as f32,
         );
 
-        let events = editor.transform_gizmo_state.draw_and_interact(
-            ui,
-            canvas_rect,
-            canvas_size,
-            vec2(editor.pan.x, editor.pan.y),
-            editor.zoom,
-            &gizmo_items,
-            &selected_ids,
-        );
+        // While a text layer is edited in place, the canvas belongs to the text editor.
+        let editing = crate::inline_text::session(ui.ctx()).and_then(|s| {
+            editor
+                .composition
+                .layers
+                .iter()
+                .find(|l| l.id.0.to_string() == s.target)
+                .filter(|l| matches!(l.content, zeno_engine::LayerContent::Text(_)))
+                .map(|l| l.id)
+        });
+        let events = if let Some(lid) = editing {
+            edit_text_in_place(editor, ui, canvas_rect, canvas_size, lid);
+            Vec::new()
+        } else {
+            editor.transform_gizmo_state.draw_and_interact(
+                ui,
+                canvas_rect,
+                canvas_size,
+                vec2(editor.pan.x, editor.pan.y),
+                editor.zoom,
+                &gizmo_items,
+                &selected_ids,
+            )
+        };
 
         // Draw 3D coordinate axes if selected layer is 3D
         if let Some(sel_id) = editor.selected_layer_id {
@@ -414,44 +426,25 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                 }
                 TransformGizmoEvent::DragStarted => {}
                 TransformGizmoEvent::DoubleClicked { id, rect } => {
-                    let text_layer = uuid::Uuid::parse_str(&id).ok().and_then(|uid| {
-                        editor
-                            .composition
-                            .layers
-                            .iter()
-                            .find(|l| l.id.0 == uid)
-                            .and_then(|l| match &l.content {
-                                zeno_engine::LayerContent::Text(t) => Some((
-                                    t.text.fallback_value().clone(),
-                                    crate::controls::InlineStyle {
-                                        family: t.font_family.clone(),
-                                        weight: t.font_weight,
-                                        size_px: *t.font_size.fallback_value() * editor.zoom,
-                                        color: crate::theme::color_to_egui(
-                                            *t.color.fallback_value(),
-                                        ),
-                                        align: match t.alignment {
-                                            zeno_engine::TextAlignment::Center => {
-                                                egui::Align::Center
-                                            }
-                                            zeno_engine::TextAlignment::Right => egui::Align::Max,
-                                            _ => egui::Align::Min,
-                                        },
-                                        fit_box: false,
-                                    },
-                                )),
+                    let text = uuid::Uuid::parse_str(&id).ok().and_then(|uid| {
+                        editor.composition.layers.iter().find(|l| l.id.0 == uid).and_then(
+                            |l| match &l.content {
+                                zeno_engine::LayerContent::Text(t) => Some(t.clone()),
                                 _ => None,
-                            })
+                            },
+                        )
                     });
-                    if let Some((text, style)) = text_layer {
-                        crate::controls::begin_inline_edit(
-                            ui.ctx(),
-                            INLINE_TEXT_KEY,
-                            &id,
-                            &text,
-                            rect,
-                            style,
-                        );
+                    if let Some(t) = text {
+                        let value = t.text.fallback_value().clone();
+                        let map = layer_caret_map(&t, &value);
+                        let caret = ui.input(|i| i.pointer.interact_pos()).map(|p| {
+                            let s = rect.width() / map.width;
+                            map.hit((p.x - rect.min.x) / s, (p.y - rect.min.y) / s)
+                        });
+                        if let Ok(uid) = uuid::Uuid::parse_str(&id) {
+                            editor.selected_layer_id = Some(zeno_core::LayerId(uid));
+                        }
+                        crate::inline_text::begin(ui.ctx(), &id, &value, caret);
                     }
                 }
                 TransformGizmoEvent::Transformed {
@@ -493,27 +486,99 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
             }
         }
 
-        // In-place text editing (double-click a text layer). Undoable.
-        if let crate::controls::InlineEdit::Commit(id, text) =
-            crate::controls::inline_text_editor(ui.ctx(), INLINE_TEXT_KEY)
-        {
-            if let Ok(uid) = uuid::Uuid::parse_str(&id) {
-                editor.selected_layer_id = Some(zeno_core::LayerId(uid));
-                let unchanged = editor
-                    .composition
-                    .layers
-                    .iter()
-                    .find(|l| l.id.0 == uid)
-                    .is_some_and(|l| match &l.content {
-                        zeno_engine::LayerContent::Text(t) => *t.text.fallback_value() == text,
-                        _ => true,
-                    });
-                if !unchanged {
-                    editor.modify_selected_text(&text);
-                }
+    });
+}
+
+/// Caret geometry of a text layer as the renderer lays out `text`.
+fn layer_caret_map(
+    content: &zeno_engine::TextContent,
+    text: &str,
+) -> zeno_engine::render::fonts::CaretMap {
+    zeno_engine::render::fonts::caret_map_block(
+        text,
+        &zeno_engine::render::text_raster::style_for(content),
+    )
+}
+
+/// Text layer editing on the canvas: the layer itself shows the text as it is typed (its
+/// text property is updated live); only the caret and selection are drawn here. Applying
+/// records a single undo step.
+fn edit_text_in_place(
+    editor: &mut OverlayEditor,
+    ui: &mut Ui,
+    viewport: Rect,
+    canvas: egui::Vec2,
+    lid: zeno_core::LayerId,
+) {
+    use crate::inline_text::{self as edit, Outcome};
+    let ctx = ui.ctx().clone();
+    let Some(layer) = editor.composition.layers.iter().find(|l| l.id == lid) else {
+        edit::abandon(&ctx);
+        return;
+    };
+    let zeno_engine::LayerContent::Text(content) = &layer.content else {
+        return;
+    };
+    let content = content.clone();
+    let pos = *layer.transform.position.fallback_value();
+    let scale = *layer.transform.scale_percent.fallback_value();
+    let center = viewport.center() + vec2(editor.pan.x, editor.pan.y);
+    let to_screen = |x: f32, y: f32| {
+        egui::pos2(
+            center.x + (x - canvas.x * 0.5) * editor.zoom,
+            center.y + (y - canvas.y * 0.5) * editor.zoom,
+        )
+    };
+    let text = edit::session(&ctx).map(|s| s.text).unwrap_or_default();
+    let map = layer_caret_map(&content, &text);
+    let (kx, ky) = (
+        editor.zoom * scale.x / 100.0,
+        editor.zoom * scale.y / 100.0,
+    );
+    let origin = to_screen(pos.x, pos.y);
+    let item = Rect::from_min_size(origin, vec2(map.width * kx, map.height * ky));
+    let resp = ui.interact(viewport, ui.id().with("zc_layer_text_edit"), Sense::click_and_drag());
+
+    let mut out = edit::handle_keys(&ctx, &map);
+    if out == Outcome::None {
+        out = edit::handle_pointer(
+            &ctx,
+            &resp,
+            &map,
+            |p| item.expand(4.0).contains(p),
+            |p| ((p.x - origin.x) / kx, (p.y - origin.y) / ky),
+        );
+    }
+    let set_text = |editor: &mut OverlayEditor, value: &str| {
+        if let Some(l) = editor.composition.layers.iter_mut().find(|l| l.id == lid) {
+            if let zeno_engine::LayerContent::Text(t) = &mut l.content {
+                t.text = zeno_core::Property::constant(value.to_string());
             }
         }
-    });
+    };
+    match out {
+        Outcome::Changed(t) => set_text(editor, &t),
+        Outcome::Commit { text, original } => {
+            set_text(editor, &original);
+            editor.selected_layer_id = Some(lid);
+            if text != original {
+                editor.modify_selected_text(&text);
+            }
+        }
+        Outcome::Cancel { original } => set_text(editor, &original),
+        Outcome::None => {}
+    }
+
+    ui.painter().rect_stroke(
+        item,
+        egui::CornerRadius::ZERO,
+        Stroke::new(1.0_f32, crate::theme::ACCENT),
+        egui::StrokeKind::Outside,
+    );
+    if let Some(s) = edit::session(&ctx) {
+        let map = layer_caret_map(&content, &s.text);
+        edit::paint(ui, &map, |x, y| origin + vec2(x * kx, y * ky), kx);
+    }
 }
 
 /// Unscaled on-canvas size of a layer's content, matching what the renderer draws.

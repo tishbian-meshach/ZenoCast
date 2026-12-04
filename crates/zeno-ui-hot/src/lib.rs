@@ -8,6 +8,7 @@ pub mod audio;
 pub mod button;
 pub mod chrome;
 pub mod controls;
+pub mod inline_text;
 pub mod data_feed;
 pub mod data_panel;
 pub mod dock;

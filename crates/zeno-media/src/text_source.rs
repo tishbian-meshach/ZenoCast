@@ -89,21 +89,46 @@ impl TextSource {
 
     /// Rasterises the text with anti-aliased glyphs, shrinking it to fit the box if needed.
     fn rasterize_text(&mut self) {
-        use zeno_engine::render::fonts::{rasterize_in_box, Align, TextStyle};
-        let style = TextStyle {
-            family: &self.font_family,
-            weight: 400,
-            size_px: self.font_size,
-            color: self.color_rgba,
-            align: match self.align {
-                TextAlign::Left => Align::Left,
-                TextAlign::Center => Align::Center,
-                TextAlign::Right => Align::Right,
-            },
-            ..TextStyle::default()
-        };
-        self.raw_buffer = rasterize_in_box(&self.text, &style, self.width, self.height).rgba;
+        let style = text_style(&self.font_family, self.font_size, self.color_rgba, self.align);
+        self.raw_buffer =
+            zeno_engine::render::fonts::rasterize_in_box(&self.text, &style, self.width, self.height)
+                .rgba;
     }
+}
+
+fn text_style(
+    family: &str,
+    font_size: f32,
+    color: [f32; 4],
+    align: TextAlign,
+) -> zeno_engine::render::fonts::TextStyle<'_> {
+    use zeno_engine::render::fonts::{Align, TextStyle};
+    TextStyle {
+        family,
+        weight: 400,
+        size_px: font_size.clamp(6.0, 400.0),
+        color,
+        align: match align {
+            TextAlign::Left => Align::Left,
+            TextAlign::Center => Align::Center,
+            TextAlign::Right => Align::Right,
+        },
+        ..TextStyle::default()
+    }
+}
+
+/// Caret geometry of a text source's bitmap (same layout as it renders), for in-place
+/// editing. Coordinates are bitmap pixels of a `width`×`height` source.
+pub fn text_caret_map(
+    text: &str,
+    family: &str,
+    font_size: f32,
+    align: TextAlign,
+    width: u32,
+    height: u32,
+) -> zeno_engine::render::fonts::CaretMap {
+    let style = text_style(family, font_size, [1.0; 4], align);
+    zeno_engine::render::fonts::caret_map_in_box(text, &style, width.max(64), height.max(32))
 }
 
 /// Horizontal text alignment inside a text source's box.

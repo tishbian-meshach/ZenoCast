@@ -34,7 +34,7 @@ pub use ndi::NdiSource;
 pub use registry::{create_source_from_properties, SourceRegistry};
 pub use source::{Source, SourceKind, SourceProperties, VideoFrame};
 pub use spout::SpoutSource;
-pub use text_source::{TextAlign, TextSource, DEFAULT_FONT, FONT_FAMILIES};
+pub use text_source::{text_caret_map, TextAlign, TextSource, DEFAULT_FONT, FONT_FAMILIES};
 pub use texture_buffer::DoubleBufferedTexture;
 pub use video_source::VideoSource;
 pub use window_source::WindowCaptureSource;

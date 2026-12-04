@@ -21,25 +21,10 @@ enum LayerOrderAction {
 }
 
 /// Renders the layer hierarchy panel.
-const RENAME_KEY: &str = "zc_inline_layer_rename";
+/// Layer being renamed in place: `(layer id, edit buffer)`.
+const RENAME_KEY: &str = "zc_layer_rename";
 
 pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
-    // Double-click a layer name to rename it in place.
-    if let crate::controls::InlineEdit::Commit(id, name) =
-        crate::controls::inline_text_editor(ui.ctx(), RENAME_KEY)
-    {
-        let name = name.replace(['\n', '\r'], " ").trim().to_string();
-        if !name.is_empty() {
-            if let Some(layer) = editor
-                .composition
-                .layers
-                .iter_mut()
-                .find(|l| l.id.to_string() == id)
-            {
-                layer.name = name;
-            }
-        }
-    }
     ui.vertical(|ui| {
         let layer_count = editor.composition.layers.len();
         let sel_idx = editor
@@ -282,10 +267,41 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                     editor.composition.layers[l_idx].is_3d = !is_3d;
                 }
 
-                // Layer Name
-                child_ui.add(
-                    egui::Label::new(egui::RichText::new(&layer_name).color(text_color)).truncate(),
-                );
+                // Layer name: the label itself becomes the text field while renaming.
+                let rename_id = egui::Id::new(RENAME_KEY);
+                let renaming = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<(LayerId, String)>(rename_id))
+                    .filter(|(id, _)| *id == layer_id);
+                if let Some((_, mut buf)) = renaming {
+                    let edit_id = rename_id.with(layer_id.to_string());
+                    let resp = child_ui.add(
+                        egui::TextEdit::singleline(&mut buf)
+                            .id(edit_id)
+                            .frame(false)
+                            .margin(egui::Margin::ZERO)
+                            .text_color(crate::theme::TEXT)
+                            .desired_width(child_ui.available_width()),
+                    );
+                    if !resp.has_focus() && !resp.lost_focus() {
+                        resp.request_focus();
+                    }
+                    let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    if resp.lost_focus() || cancel {
+                        let name = buf.trim().to_string();
+                        if !cancel && !name.is_empty() {
+                            editor.composition.layers[l_idx].name = name;
+                        }
+                        ui.ctx().data_mut(|d| d.remove::<(LayerId, String)>(rename_id));
+                    } else {
+                        ui.ctx().data_mut(|d| d.insert_temp(rename_id, (layer_id, buf)));
+                    }
+                } else {
+                    child_ui.add(
+                        egui::Label::new(egui::RichText::new(&layer_name).color(text_color))
+                            .truncate(),
+                    );
+                }
 
                 row_rects.push(row_rect);
 
@@ -311,14 +327,9 @@ pub fn ui_layers_panel(editor: &mut OverlayEditor, ui: &mut Ui) {
                 }
                 if row_sense.double_clicked() {
                     editor.selected_layer_id = Some(layer_id);
-                    crate::controls::begin_inline_edit(
-                        ui.ctx(),
-                        RENAME_KEY,
-                        &layer_id.to_string(),
-                        &layer_name,
-                        label_interact_rect,
-                        crate::controls::InlineStyle::ui(),
-                    );
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(egui::Id::new(RENAME_KEY), (layer_id, layer_name.clone()))
+                    });
                 }
 
                 // Context menu

@@ -16,9 +16,8 @@ use crate::theme::{
 };
 use crate::transform_gizmo::{TransformGizmoEvent, TransformGizmoItem, TransformGizmoState};
 
-/// In-place text editing on the Studio monitors (double-click a Text source).
-const INLINE_TEXT_KEY: &str = "zc_inline_text_studio";
-/// Mailbox the app reads to apply a committed in-place text edit: `(source id, text)`.
+/// Mailbox the app reads for in-place text edits on the monitors:
+/// `(source id, text, 0 live preview | 1 commit | 2 cancel)`.
 pub const INLINE_TEXT_COMMIT: &str = "zc_inline_text_commit";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,6 +396,16 @@ impl<'a> StudioTabViewer<'a> {
         rect: egui::Rect,
         canvas: egui::Vec2,
     ) -> egui::Response {
+        if let Some(sess) = crate::inline_text::session(ui.ctx()) {
+            let editing = self
+                .project
+                .editable_sources(self.studio_mode)
+                .into_iter()
+                .find(|s| s.id == sess.target && s.kind == crate::project::SourceKind::Text);
+            if let Some(def) = editing {
+                return self.monitor_text_edit(ui, rect, canvas, &def);
+            }
+        }
         let gizmo_items: Vec<TransformGizmoItem> = self
             .project
             .editable_sources(self.studio_mode)
@@ -457,25 +466,15 @@ impl<'a> StudioTabViewer<'a> {
                         .find(|s| s.id == id);
                     match def {
                         Some(d) if d.kind == crate::project::SourceKind::Text && !d.locked => {
-                            crate::controls::begin_inline_edit(
-                                ui.ctx(),
-                                INLINE_TEXT_KEY,
-                                &id,
-                                &d.settings.text,
-                                item_rect,
-                                crate::controls::InlineStyle {
-                                    family: d.settings.font_family.clone(),
-                                    weight: 700,
-                                    size_px: d.settings.font_size * zoom,
-                                    color: crate::theme::rgba_to_egui(d.settings.color),
-                                    align: match d.settings.text_align.as_str() {
-                                        "left" => egui::Align::Min,
-                                        "right" => egui::Align::Max,
-                                        _ => egui::Align::Center,
-                                    },
-                                    fit_box: true,
-                                },
-                            );
+                            // Caret where the user double-clicked (the word there is selected).
+                            let map = source_caret_map(&d, &d.settings.text);
+                            let caret = ui.input(|i| i.pointer.interact_pos()).map(|p| {
+                                let sx = item_rect.width() / map.width;
+                                let sy = item_rect.height() / map.height;
+                                map.hit((p.x - item_rect.min.x) / sx, (p.y - item_rect.min.y) / sy)
+                            });
+                            *self.selected_source_id = Some(id.clone());
+                            crate::inline_text::begin(ui.ctx(), &id, &d.settings.text, caret);
                         }
                         // Anything else: double-click opens its properties, like OBS.
                         Some(_) => *self.trigger_open_edit_source = Some(id),
@@ -510,13 +509,61 @@ impl<'a> StudioTabViewer<'a> {
                 }
             }
         }
-        if let crate::controls::InlineEdit::Commit(id, text) =
-            crate::controls::inline_text_editor(ui.ctx(), INLINE_TEXT_KEY)
-        {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new(INLINE_TEXT_COMMIT), (id, text)));
-        }
         canvas_response
+    }
+
+    /// The monitor while a text source is edited in place: the source itself re-renders with
+    /// every keystroke; only the caret, selection and the box outline are drawn here.
+    fn monitor_text_edit(
+        &mut self,
+        ui: &mut Ui,
+        rect: egui::Rect,
+        canvas: egui::Vec2,
+        def: &crate::project::SourceDefinition,
+    ) -> egui::Response {
+        use crate::inline_text::{self as edit, Outcome};
+        let ctx = ui.ctx().clone();
+        let zoom = rect.width() / canvas.x;
+        let item = egui::Rect::from_min_size(
+            rect.min + vec2(def.x * zoom, def.y * zoom),
+            vec2(def.width * zoom, def.height * zoom),
+        );
+        let resp = ui.interact(rect, ui.id().with("zc_text_edit"), Sense::click_and_drag());
+        let text = edit::session(&ctx).map(|s| s.text).unwrap_or_default();
+        let map = source_caret_map(def, &text);
+        let (sx, sy) = (item.width() / map.width, item.height() / map.height);
+
+        let mut out = edit::handle_keys(&ctx, &map);
+        if out == Outcome::None {
+            out = edit::handle_pointer(
+                &ctx,
+                &resp,
+                &map,
+                |p| item.contains(p),
+                |p| ((p.x - item.min.x) / sx, (p.y - item.min.y) / sy),
+            );
+        }
+        let msg = match out {
+            Outcome::Changed(t) => Some((def.id.clone(), t, 0u8)),
+            Outcome::Commit { text, .. } => Some((def.id.clone(), text, 1)),
+            Outcome::Cancel { original } => Some((def.id.clone(), original, 2)),
+            Outcome::None => None,
+        };
+        if let Some(m) = msg {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(INLINE_TEXT_COMMIT), m));
+        }
+
+        ui.painter().rect_stroke(
+            item,
+            CornerRadius::ZERO,
+            Stroke::new(1.0_f32, crate::theme::ACCENT),
+            StrokeKind::Outside,
+        );
+        if let Some(s) = edit::session(&ctx) {
+            let map = source_caret_map(def, &s.text);
+            edit::paint(ui, &map, |x, y| item.min + vec2(x * sx, y * sy), sx);
+        }
+        resp
     }
 
     /// CUT / AUTO buttons and the T-bar between the Studio Mode monitors.
@@ -2293,4 +2340,19 @@ pub fn db_to_volume(db: f32) -> f32 {
     } else {
         10.0_f32.powf(db / 20.0)
     }
+}
+
+/// Caret geometry of a text source as it renders `text`.
+fn source_caret_map(
+    def: &crate::project::SourceDefinition,
+    text: &str,
+) -> zeno_engine::render::fonts::CaretMap {
+    zeno_media::text_caret_map(
+        text,
+        &def.settings.font_family,
+        def.settings.font_size,
+        zeno_media::TextAlign::parse(&def.settings.text_align),
+        def.width.max(1.0) as u32,
+        def.height.max(1.0) as u32,
+    )
 }
