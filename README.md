@@ -28,16 +28,24 @@ what you change in the Overlay Editor is what goes on air, with no export step.
   something fails. Stream keys are stored per machine, never in project files (Windows
   Credential Manager on Windows, an owner-only preferences file elsewhere).
 
-**Overlay Editor**
-- Text, shapes, images and particles with keyframes, curve editor, In/Loop/Out regions and
-  Rhai expressions. The canvas shows the actual GPU render that a **Motion Graphics** source
-  puts on air.
-- Open and export `.arx` graphics (14 esports templates included), import Lottie and PSD.
+**Overlay Editor** (After Effects-style)
+- Tools (selection, hand, zoom, text, rectangle, ellipse), Project panel with compositions,
+  viewer, Character and Align panels, and a Timeline: layer switches, labels, parenting,
+  duration bars, twirl-down Transform and Source Text with stopwatches, keyframe navigation,
+  Linear / Easy Ease / Hold, work area and a graph editor. Text is edited in place on the
+  canvas. The canvas shows the actual GPU render that a **Motion Graphics** source puts on air.
+- Opens After Effects `.aep` projects (compositions, solids, nulls, text, transforms with
+  keyframes and easing, parenting, in/out points); shape contents, precomp and footage
+  pixels, cameras, lights, effects and expressions are reported, not imported. Saves `.arx`
+  graphics (14 esports templates included); imports Lottie and PSD.
 
 **Control Room**
-- Big scene tiles for one-click switching, Go Live / Record, a match scoreboard, and a live
+- Live Program monitor, scene tiles for one-click switching, Go Live / Record, and a live
   data editor. Text sources can show live data with `{placeholders}` (for example
   `{match.team1.score}`) and update on air instantly.
+- **Control deck**: build the controls the show needs: counters, text fields, toggles,
+  set-value buttons, count-down / count-up timers, scene buttons, show / hide buttons and
+  streaming actions, each with its own hotkey and colour, saved with the show.
 - **Graphics**: Play In / Play Out cue the overlay (In range, held Loop, Out range), also from
   shortcuts and the API.
 - **Spreadsheet feed**: link an Excel or CSV file (key / value columns) and it updates live

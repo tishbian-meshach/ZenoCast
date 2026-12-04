@@ -1211,3 +1211,11 @@ The v1.0 specification omitted a formal filter pipeline. Based on REA analysis o
 - **Cross-platform build.** `zeno-platform` split into shared types, a `cfg(windows)` backend and a portable fallback, so the workspace builds, runs and tests on Linux too.
 - **Remote API.** The control server was never started and only flipped flags. It now runs by default, queues validated `ControlCommand`s executed by the studio, and publishes real state.
 - **UI.** New design tokens (neutral dark surfaces, one indigo accent, tally colours), Inter UI font, new chrome, Settings with working controls, Control Room, toasts, confirmations, non-blocking file dialogs, autosave with crash restore. `docs/UI_AUDIT.md` was removed: it marked many non-functional controls as verified.
+
+## 2026-12-04: After Effects workspace, .aep import, control deck, colour fix
+
+- **Overlay Editor rebuilt as an AE workspace.** The old layers/properties/assets/timeline panels were replaced by a tool bar, Project panel, viewer, Character/Align panels and an AE-style Timeline (`editor/ae_timeline.rs`, property access in `editor/props.rs`). Edits made through the timeline and the gizmo set a keyframe at the current time when the property is animated, as in AE. Text is edited in place (`inline_text.rs`): no temporary layer, the caret maps onto the rendered glyphs.
+- **`.aep` reading** (`zeno-import/src/aep.rs`) follows the RIFX layout documented by py-aep (MIT, fixtures under `tests/fixtures/aep`). Only what Zenocast can render is mapped; the rest is counted in import warnings. `.aep` is read-only; work is saved as `.arx`.
+- **Colour.** Layer colours are sRGB values but were written to the sRGB target as if linear, so every fill rendered too bright (#808080 → #BCBCBC). The shader now decodes them; goldens were regenerated and `test_solid_fill_colors_render_as_authored` pins the behaviour.
+- **Control deck** (`control_deck.rs`) replaces the fixed match panel. Controls live in `Project::deck`; shows saved earlier default to the scoreboard preset so nothing disappears. Deck hotkeys act only in the Control Room; timers tick from every mode.
+
