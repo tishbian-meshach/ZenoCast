@@ -101,7 +101,6 @@ fn create_regression_test_app() -> ZenocastApp {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(

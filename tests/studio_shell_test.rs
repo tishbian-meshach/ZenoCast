@@ -132,7 +132,6 @@ fn test_m8_preview_to_program_transition_switching() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -216,7 +215,6 @@ fn test_m8_one_click_live_streaming_and_recording() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -367,7 +365,6 @@ fn test_section_2_1_wire_source_creation_to_real_backend_and_live_preview() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -582,7 +579,6 @@ fn test_section_2_2_all_ten_source_types_and_resource_lifecycle() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -846,7 +842,6 @@ fn test_section_3_ui_interactivity_audit_wiring() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -1105,7 +1100,6 @@ fn test_source_reordering_live_studio() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -1418,7 +1412,6 @@ fn test_section_4_eye_lock_visibility_and_safety_controls() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -1567,7 +1560,6 @@ fn test_section_1_normal_mode_default_and_studio_mode_toggle() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -1668,7 +1660,6 @@ fn test_section_2_split_pane_layout_and_panel_resizing() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -1768,7 +1759,6 @@ fn test_v1_6_normal_mode_transform_and_deselect() {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(

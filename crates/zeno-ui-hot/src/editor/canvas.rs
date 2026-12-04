@@ -4,10 +4,11 @@ use egui::{vec2, Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, 
 use zeno_core::Vec3;
 use zeno_engine::eval::{evaluate_at, ResolvedContent};
 
-use crate::editor::state::OverlayEditor;
+use crate::editor::props::{self, PropKey, PropValue};
+use crate::editor::state::{OverlayEditor, Tool};
 use crate::icon::{icon_button, IconKind};
 use crate::theme::{
-    color_to_egui, ACCENT, AMBER_WARN, BORDER_WIDTH, CORNER_RADIUS, RED_LIVE, SURFACE_0, SURFACE_1,
+    color_to_egui, ACCENT, BORDER_WIDTH, CORNER_RADIUS, SURFACE_0, SURFACE_1,
     SURFACE_3, TEXT, TEXT_MUTED,
 };
 use crate::transform_gizmo::{TransformGizmoEvent, TransformGizmoItem};
@@ -38,6 +39,9 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                 editor.zoom = 1.0;
                 editor.pan = zeno_core::Vec2::ZERO;
             }
+            if ui.button("Fit").on_hover_text("Fit the composition in the viewer (Shift+/)").clicked() {
+                editor.fit_view = true;
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let tc = zeno_core::Timecode::from_seconds(
@@ -57,6 +61,16 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
         // Canvas Area
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
         let canvas_rect = response.rect;
+        if editor.fit_view {
+            let (cw, ch) = (
+                editor.composition.width.max(1) as f32,
+                editor.composition.height.max(1) as f32,
+            );
+            editor.zoom = ((canvas_rect.width() / cw).min(canvas_rect.height() / ch) * 0.94)
+                .clamp(0.05, 8.0);
+            editor.pan = zeno_core::Vec2::ZERO;
+            editor.fit_view = false;
+        }
 
         // Middle-mouse drag to pan or mouse-wheel to zoom
         if response.hovered() {
@@ -308,30 +322,48 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
             }
         }
 
-        // Interactive on-canvas Transform Gizmo for Overlay Composition
+        let time = editor.clock.time();
+        let canvas_size = vec2(
+            editor.composition.width as f32,
+            editor.composition.height as f32,
+        );
+        let center = canvas_rect.center() + vec2(editor.pan.x, editor.pan.y);
+        let zoom = editor.zoom;
+        let to_logical = move |p: egui::Pos2| {
+            vec2(
+                (p.x - center.x) / zoom + canvas_size.x * 0.5,
+                (p.y - center.y) / zoom + canvas_size.y * 0.5,
+            )
+        };
+
+        // Tools other than Selection take the canvas.
+        let tool = editor.tool;
+        if tool != Tool::Select && crate::inline_text::session(ui.ctx()).is_none() {
+            canvas_tool(editor, ui, canvas_rect, &to_logical);
+            return;
+        }
+
+        // Gizmo boxes follow each layer at the current time, including anchor point and
+        // parenting (as After Effects projects use them).
         let mut gizmo_items = Vec::new();
+        let mut geoms = std::collections::HashMap::new();
         for layer in &editor.composition.layers {
-            let pos = *layer.transform.position.fallback_value();
-            let rot = *layer.transform.rotation_degrees.fallback_value();
-            let scale = *layer.transform.scale_percent.fallback_value();
-
-            let (base_w, base_h) = layer_base_size(&editor.asset_dimensions, layer);
-
-            let w = (base_w * (scale.x.abs() / 100.0)).max(10.0);
-            let h = (base_h * (scale.y.abs() / 100.0)).max(10.0);
-
-            // Layer positions are the top-left of their content (engine convention).
+            if !layer.is_active_at(time) {
+                continue;
+            }
+            let g = layer_geometry(&editor.asset_dimensions, layer, &frame, time);
             gizmo_items.push(TransformGizmoItem {
                 id: layer.id.0.to_string(),
                 name: layer.name.clone(),
-                center_x: pos.x + w * 0.5,
-                center_y: pos.y + h * 0.5,
-                width: w,
-                height: h,
-                rotation_degrees: rot.z,
-                locked: false,
+                center_x: g.center.x,
+                center_y: g.center.y,
+                width: g.width,
+                height: g.height,
+                rotation_degrees: g.rotation,
+                locked: layer.locked,
                 visible: layer.visible,
             });
+            geoms.insert(layer.id, g);
         }
 
         let selected_ids = if let Some(sel_id) = editor.selected_layer_id {
@@ -339,11 +371,6 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
         } else {
             Vec::new()
         };
-
-        let canvas_size = vec2(
-            editor.composition.width as f32,
-            editor.composition.height as f32,
-        );
 
         // While a text layer is edited in place, the canvas belongs to the text editor.
         let editing = crate::inline_text::session(ui.ctx()).and_then(|s| {
@@ -370,33 +397,6 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
             )
         };
 
-        // Draw 3D coordinate axes if selected layer is 3D
-        if let Some(sel_id) = editor.selected_layer_id {
-            if let Some(layer) = editor.composition.layers.iter().find(|l| l.id == sel_id) {
-                if layer.is_3d {
-                    let pos = *layer.transform.position.fallback_value();
-                    let screen_center = comp_rect.center();
-                    let sx = screen_center.x + (pos.x - canvas_size.x * 0.5) * editor.zoom;
-                    let sy = screen_center.y + (pos.y - canvas_size.y * 0.5) * editor.zoom;
-                    let layer_pos = egui::pos2(sx, sy);
-
-                    let axis_len = 50.0 * editor.zoom;
-                    let x_tip = layer_pos + vec2(axis_len, 0.0);
-                    let y_tip = layer_pos + vec2(0.0, axis_len);
-                    let z_tip = layer_pos + vec2(-axis_len * 0.7, axis_len * 0.7);
-
-                    painter.line_segment([layer_pos, x_tip], Stroke::new(2.0_f32, RED_LIVE));
-                    painter.circle_filled(x_tip, 4.0, RED_LIVE);
-
-                    painter.line_segment([layer_pos, y_tip], Stroke::new(2.0_f32, AMBER_WARN));
-                    painter.circle_filled(y_tip, 4.0, AMBER_WARN);
-
-                    painter.line_segment([layer_pos, z_tip], Stroke::new(2.0_f32, ACCENT));
-                    painter.circle_filled(z_tip, 4.0, ACCENT);
-                }
-            }
-        }
-
         for event in events {
             match event {
                 TransformGizmoEvent::SelectOnly(id_str) => {
@@ -407,35 +407,30 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                 TransformGizmoEvent::ToggleSelect(id_str) => {
                     if let Ok(uid) = uuid::Uuid::parse_str(&id_str) {
                         let id = zeno_core::LayerId(uid);
-                        if editor.selected_layer_id == Some(id) {
-                            editor.selected_layer_id = None;
-                        } else {
-                            editor.selected_layer_id = Some(id);
-                        }
+                        editor.selected_layer_id =
+                            (editor.selected_layer_id != Some(id)).then_some(id);
                     }
                 }
                 TransformGizmoEvent::SelectMultiple(ids) => {
-                    if let Some(first) = ids.first() {
-                        if let Ok(uid) = uuid::Uuid::parse_str(first) {
-                            editor.selected_layer_id = Some(zeno_core::LayerId(uid));
-                        }
+                    if let Some(uid) = ids.first().and_then(|f| uuid::Uuid::parse_str(f).ok()) {
+                        editor.selected_layer_id = Some(zeno_core::LayerId(uid));
                     }
                 }
-                TransformGizmoEvent::DeselectAll => {
-                    editor.selected_layer_id = None;
-                }
-                TransformGizmoEvent::DragStarted => {}
+                TransformGizmoEvent::DeselectAll => editor.selected_layer_id = None,
+                TransformGizmoEvent::DragStarted => editor.begin_edit(),
                 TransformGizmoEvent::DoubleClicked { id, rect } => {
                     let text = uuid::Uuid::parse_str(&id).ok().and_then(|uid| {
                         editor.composition.layers.iter().find(|l| l.id.0 == uid).and_then(
                             |l| match &l.content {
-                                zeno_engine::LayerContent::Text(t) => Some(t.clone()),
+                                zeno_engine::LayerContent::Text(t) => {
+                                    Some((t.clone(), l.transform.position.clone()))
+                                }
                                 _ => None,
                             },
                         )
                     });
-                    if let Some(t) = text {
-                        let value = t.text.fallback_value().clone();
+                    if let Some((t, _)) = text {
+                        let value = t.text.evaluate_at(time);
                         let map = layer_caret_map(&t, &value);
                         let caret = ui.input(|i| i.pointer.interact_pos()).map(|p| {
                             let s = rect.width() / map.width;
@@ -444,6 +439,7 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                         if let Ok(uid) = uuid::Uuid::parse_str(&id) {
                             editor.selected_layer_id = Some(zeno_core::LayerId(uid));
                         }
+                        editor.begin_edit();
                         crate::inline_text::begin(ui.ctx(), &id, &value, caret);
                     }
                 }
@@ -455,37 +451,19 @@ pub fn ui_canvas(editor: &mut OverlayEditor, ui: &mut Ui) {
                     height,
                     rotation_degrees,
                 } => {
-                    if let Ok(uid) = uuid::Uuid::parse_str(&id) {
-                        let lid = zeno_core::LayerId(uid);
-                        if let Some(layer) =
-                            editor.composition.layers.iter_mut().find(|l| l.id == lid)
-                        {
-                            let old_pos = *layer.transform.position.fallback_value();
-                            let old_scale = *layer.transform.scale_percent.fallback_value();
-                            let old_rot = *layer.transform.rotation_degrees.fallback_value();
-
-                            let (base_w, base_h) = layer_base_size(&editor.asset_dimensions, layer);
-
-                            let new_scale_x = (width / base_w.max(1.0)) * 100.0;
-                            let new_scale_y = (height / base_h.max(1.0)) * 100.0;
-
-                            layer.transform.position = zeno_core::Property::constant(Vec3::new(
-                                center_x - width * 0.5,
-                                center_y - height * 0.5,
-                                old_pos.z,
-                            ));
-                            layer.transform.scale_percent = zeno_core::Property::constant(
-                                Vec3::new(new_scale_x, new_scale_y, old_scale.z),
-                            );
-                            layer.transform.rotation_degrees = zeno_core::Property::constant(
-                                Vec3::new(old_rot.x, old_rot.y, rotation_degrees),
-                            );
-                        }
+                    let Ok(uid) = uuid::Uuid::parse_str(&id) else { continue };
+                    let lid = zeno_core::LayerId(uid);
+                    let Some(g) = geoms.get(&lid).cloned() else { continue };
+                    editor.begin_edit();
+                    if let Some(layer) = editor.layer_mut(lid) {
+                        apply_gizmo(layer, &g, time, center_x, center_y, width, height, rotation_degrees);
                     }
                 }
             }
         }
-
+        if !ui.input(|i| i.pointer.any_down()) && crate::inline_text::session(ui.ctx()).is_none() {
+            editor.end_edit("Transform");
+        }
     });
 }
 
@@ -520,8 +498,20 @@ fn edit_text_in_place(
         return;
     };
     let content = content.clone();
-    let pos = *layer.transform.position.fallback_value();
-    let scale = *layer.transform.scale_percent.fallback_value();
+    let time = editor.clock.time();
+    let pos = match props::value_at(layer, PropKey::Position, time) {
+        PropValue::Vec(v) => v,
+        _ => Vec3::ZERO,
+    };
+    let anchor = match props::value_at(layer, PropKey::AnchorPoint, time) {
+        PropValue::Vec(v) => v,
+        _ => Vec3::ZERO,
+    };
+    let scale = match props::value_at(layer, PropKey::Scale, time) {
+        PropValue::Vec(v) => v,
+        _ => Vec3::splat(100.0),
+    };
+    let pos = pos - Vec3::new(anchor.x * scale.x / 100.0, anchor.y * scale.y / 100.0, 0.0);
     let center = viewport.center() + vec2(editor.pan.x, editor.pan.y);
     let to_screen = |x: f32, y: f32| {
         egui::pos2(
@@ -549,23 +539,20 @@ fn edit_text_in_place(
             |p| ((p.x - origin.x) / kx, (p.y - origin.y) / ky),
         );
     }
-    let set_text = |editor: &mut OverlayEditor, value: &str| {
-        if let Some(l) = editor.composition.layers.iter_mut().find(|l| l.id == lid) {
-            if let zeno_engine::LayerContent::Text(t) = &mut l.content {
-                t.text = zeno_core::Property::constant(value.to_string());
-            }
-        }
-    };
+    // Source Text at the current time (a keyframe there when the text is animated).
+    let time = editor.clock.time();
     match out {
-        Outcome::Changed(t) => set_text(editor, &t),
-        Outcome::Commit { text, original } => {
-            set_text(editor, &original);
-            editor.selected_layer_id = Some(lid);
-            if text != original {
-                editor.modify_selected_text(&text);
+        Outcome::Changed(t) => {
+            editor.begin_edit();
+            if let Some(l) = editor.layer_mut(lid) {
+                props::set_value(l, PropKey::SourceText, time, PropValue::Text(t));
             }
         }
-        Outcome::Cancel { original } => set_text(editor, &original),
+        Outcome::Commit { .. } => {
+            editor.selected_layer_id = Some(lid);
+            editor.end_edit("Edit Text");
+        }
+        Outcome::Cancel { .. } => editor.cancel_edit(),
         Outcome::None => {}
     }
 
@@ -578,6 +565,216 @@ fn edit_text_in_place(
     if let Some(s) = edit::session(&ctx) {
         let map = layer_caret_map(&content, &s.text);
         edit::paint(ui, &map, |x, y| origin + vec2(x * kx, y * ky), kx);
+    }
+}
+
+/// A layer's box on the composition at a time: centre, size and rotation in comp pixels,
+/// plus what is needed to map gizmo edits back to its own transform.
+#[derive(Clone)]
+pub(crate) struct Geometry {
+    pub(crate) center: egui::Vec2,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) rotation: f32,
+    pub(crate) base: (f32, f32),
+    pub(crate) anchor: Vec3,
+    pub(crate) position: Vec3,
+    pub(crate) scale: Vec3,
+    pub(crate) local_rotation: Vec3,
+    pub(crate) parent: zeno_core::Mat4,
+}
+
+fn rotate(v: egui::Vec2, deg: f32) -> egui::Vec2 {
+    let (s, c) = deg.to_radians().sin_cos();
+    vec2(v.x * c - v.y * s, v.x * s + v.y * c)
+}
+
+pub(crate) fn layer_geometry(
+    dims: &std::collections::HashMap<zeno_core::AssetId, (u32, u32)>,
+    layer: &zeno_engine::Layer,
+    frame: &zeno_engine::eval::ResolvedFrame,
+    time: f64,
+) -> Geometry {
+    let base = layer_base_size(dims, layer);
+    let v = |k| match props::value_at(layer, k, time) {
+        PropValue::Vec(v) => v,
+        _ => Vec3::ZERO,
+    };
+    let (pos, anchor, scale, rot) = (
+        v(PropKey::Position),
+        v(PropKey::AnchorPoint),
+        v(PropKey::Scale),
+        v(PropKey::Rotation),
+    );
+    let parent = layer
+        .parent
+        .and_then(|pid| frame.layers.iter().find(|r| r.id == pid))
+        .map(|r| r.world_matrix)
+        .unwrap_or(zeno_core::Mat4::IDENTITY);
+    let half = vec2(base.0 * 0.5, base.1 * 0.5);
+    let local_center = vec2(pos.x, pos.y)
+        + rotate(
+            vec2((half.x - anchor.x) * scale.x / 100.0, (half.y - anchor.y) * scale.y / 100.0),
+            rot.z,
+        );
+    let world = parent.transform_point3(zeno_core::Vec3::new(local_center.x, local_center.y, 0.0));
+    let (psx, psy) = (
+        parent.x_axis.truncate().truncate().length(),
+        parent.y_axis.truncate().truncate().length(),
+    );
+    let prot = parent.x_axis.y.atan2(parent.x_axis.x).to_degrees();
+    Geometry {
+        center: vec2(world.x, world.y),
+        width: (base.0 * scale.x.abs() / 100.0 * psx).max(4.0),
+        height: (base.1 * scale.y.abs() / 100.0 * psy).max(4.0),
+        rotation: rot.z + prot,
+        base,
+        anchor,
+        position: pos,
+        scale,
+        local_rotation: rot,
+        parent,
+    }
+}
+
+/// Maps a gizmo edit (comp space) back to the layer's position / scale / rotation at `time`
+/// (creating keyframes on animated properties, like After Effects).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_gizmo(
+    layer: &mut zeno_engine::Layer,
+    g: &Geometry,
+    time: f64,
+    cx: f32,
+    cy: f32,
+    width: f32,
+    height: f32,
+    rotation: f32,
+) {
+    let inv = g.parent.inverse();
+    let lc = inv.transform_point3(zeno_core::Vec3::new(cx, cy, 0.0));
+    let (psx, psy) = (
+        g.parent.x_axis.truncate().truncate().length().max(1e-6),
+        g.parent.y_axis.truncate().truncate().length().max(1e-6),
+    );
+    let prot = g.parent.x_axis.y.atan2(g.parent.x_axis.x).to_degrees();
+    let sign = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+    let sx = width / (g.base.0.max(1.0) * psx) * 100.0 * sign(g.scale.x);
+    let sy = height / (g.base.1.max(1.0) * psy) * 100.0 * sign(g.scale.y);
+    let rz = rotation - prot;
+    let half = vec2(g.base.0 * 0.5, g.base.1 * 0.5);
+    let off = rotate(
+        vec2((half.x - g.anchor.x) * sx / 100.0, (half.y - g.anchor.y) * sy / 100.0),
+        rz,
+    );
+    let pos = Vec3::new(lc.x - off.x, lc.y - off.y, g.position.z);
+    if (pos - g.position).length() > 1e-3 {
+        props::set_value(layer, PropKey::Position, time, PropValue::Vec(pos));
+    }
+    if (sx - g.scale.x).abs() > 1e-3 || (sy - g.scale.y).abs() > 1e-3 {
+        props::set_value(layer, PropKey::Scale, time, PropValue::Vec(Vec3::new(sx, sy, g.scale.z)));
+    }
+    if (rz - g.local_rotation.z).abs() > 1e-3 {
+        props::set_value(
+            layer,
+            PropKey::Rotation,
+            time,
+            PropValue::Vec(Vec3::new(g.local_rotation.x, g.local_rotation.y, rz)),
+        );
+    }
+}
+
+/// Hand, Zoom, Text and shape tools on the composition viewer.
+fn canvas_tool(
+    editor: &mut OverlayEditor,
+    ui: &mut Ui,
+    rect: Rect,
+    to_logical: &dyn Fn(egui::Pos2) -> egui::Vec2,
+) {
+    let resp = ui.interact(rect, ui.id().with("zc_canvas_tool"), Sense::click_and_drag());
+    match editor.tool {
+        Tool::Hand => {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(if resp.dragged() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                });
+            }
+            if resp.dragged() {
+                editor.pan.x += resp.drag_delta().x;
+                editor.pan.y += resp.drag_delta().y;
+            }
+        }
+        Tool::Zoom => {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ZoomIn);
+            }
+            if resp.clicked() {
+                let out = ui.input(|i| i.modifiers.alt);
+                editor.zoom = if out { editor.zoom / 1.25 } else { editor.zoom * 1.25 }.clamp(0.05, 8.0);
+            }
+        }
+        Tool::Text => {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            }
+            if let (true, Some(p)) = (resp.clicked(), resp.interact_pointer_pos()) {
+                let at = to_logical(p);
+                let id = editor.add_text_layer("Text", "");
+                if let Some(l) = editor.layer_mut(id) {
+                    l.transform.position = zeno_core::Property::constant(Vec3::new(at.x, at.y - 40.0, 0.0));
+                    l.name = "Text".into();
+                }
+                editor.tool = Tool::Select;
+                editor.begin_edit();
+                crate::inline_text::begin(ui.ctx(), &id.0.to_string(), "", Some(0));
+            }
+        }
+        Tool::Rectangle | Tool::Ellipse => {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            let start_key = ui.id().with("zc_shape_start");
+            if resp.drag_started() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    ui.ctx().data_mut(|d| d.insert_temp(start_key, p));
+                }
+            }
+            let start: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(start_key));
+            if let (Some(a), Some(b)) = (start, resp.interact_pointer_pos()) {
+                let r = Rect::from_two_pos(a, b);
+                if resp.dragged() {
+                    if editor.tool == Tool::Ellipse {
+                        ui.painter().add(egui::Shape::ellipse_stroke(r.center(), r.size() / 2.0, Stroke::new(1.5_f32, ACCENT)));
+                    } else {
+                        ui.painter().rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
+                    }
+                }
+                if resp.drag_stopped() {
+                    ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(start_key));
+                    let (la, lb) = (to_logical(r.min), to_logical(r.max));
+                    let size = zeno_core::Vec2::new((lb.x - la.x).max(2.0), (lb.y - la.y).max(2.0));
+                    let ellipse = editor.tool == Tool::Ellipse;
+                    let id = editor.add_shape_layer(
+                        if ellipse { "Ellipse" } else { "Rectangle" },
+                        size,
+                        zeno_core::Color::rgba(0.42, 0.45, 0.96, 1.0),
+                    );
+                    if let Some(l) = editor.layer_mut(id) {
+                        l.transform.position = zeno_core::Property::constant(Vec3::new(la.x, la.y, 0.0));
+                        if ellipse {
+                            if let zeno_engine::LayerContent::Shape(s) = &mut l.content {
+                                s.geometry = zeno_engine::ShapeGeometry::Ellipse {
+                                    radius: zeno_core::Property::constant(size * 0.5),
+                                };
+                            }
+                        }
+                    }
+                    editor.tool = Tool::Select;
+                }
+            }
+        }
+        Tool::Select => {}
     }
 }
 

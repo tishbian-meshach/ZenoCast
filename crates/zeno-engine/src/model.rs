@@ -673,6 +673,12 @@ pub struct Layer {
     pub mask: Option<Mask>,
     /// Specific content payload.
     pub content: LayerContent,
+    /// Timeline label colour index (After Effects label, 0 = none).
+    #[serde(default)]
+    pub label: u8,
+    /// Locked layers cannot be selected or edited on the canvas.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl Layer {
@@ -692,6 +698,8 @@ impl Layer {
             effects: Vec::new(),
             mask: None,
             content,
+            label: 0,
+            locked: false,
         }
     }
 

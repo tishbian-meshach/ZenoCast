@@ -1,24 +1,20 @@
-//! Motion Graphics Overlay Editor.
+//! Motion Graphics Overlay Editor, laid out like After Effects.
 //!
-//! Provides the complete standalone motion graphics editor:
-//! - Viewport canvas with interactive transform gizmos (Move, Scale, Anchor)
-//! - Layer hierarchy tree with reordering, visibility, locking, add/delete
-//! - Properties inspector with keyframe stopwatch toggles
-//! - Bottom timeline with playhead scrubbing, keyframe diamonds, timeline markers
-//! - Interactive Bezier Curve Editor for keyframe easing adjustment
-//! - Asset manager for importing and embedding media assets
-//! - Command pattern with full Undo / Redo history
-//! - Direct `.arx` container package load and save
+//! - `workspace`: tools, Project panel, Composition viewer, Preview / Character / Align
+//! - `ae_timeline`: the Timeline (layer switches, property twirl-downs, keyframes, graph)
+//! - `canvas`: the Composition viewer, transform gizmo and drawing tools
+//! - `props`: animatable properties (values at a time, keyframes, interpolation)
+//! - `state` / `command`: the editor document and undo history
+//!
+//! Opens `.arx` graphics and After Effects projects (`zeno_import::aep`).
 
-pub mod assets;
+pub mod ae_timeline;
 pub mod canvas;
 pub mod command;
-pub mod layers_panel;
-pub mod properties_panel;
+pub mod props;
 pub mod state;
-pub mod timeline;
+pub mod workspace;
 
-pub use assets::ui_assets_panel;
 pub use canvas::ui_canvas;
 pub use command::{
     AddLayerCommand, AddOpacityKeyframeCommand, AddPositionKeyframeCommand,
@@ -26,7 +22,4 @@ pub use command::{
     DeleteKeyframeCommand, DeleteLayerCommand, EditorCommand, ModifyTextCommand,
     MoveKeyframeCommand, ReorderLayerCommand, SetKeyframeEasingCommand, SetTransformCommand,
 };
-pub use layers_panel::ui_layers_panel;
-pub use properties_panel::ui_properties_panel;
-pub use state::{LeftTab, OverlayEditor, TimelineMarker};
-pub use timeline::{ui_timeline, TimelineMode};
+pub use state::{OverlayEditor, TimelineMarker};

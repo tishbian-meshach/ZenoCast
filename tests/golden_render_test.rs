@@ -418,3 +418,40 @@ fn test_m3_animation_evaluation_goldens_at_three_timestamps() {
         rmse_1_to_2
     );
 }
+
+/// Fill colours are sRGB values (hex pickers, After Effects, Lottie) and must come out of the
+/// sRGB render target unchanged.
+#[test]
+fn test_solid_fill_colors_render_as_authored() {
+    let gpu = GpuContext::init_headless()
+        .block_on()
+        .expect("GPU context initialization for headless rendering");
+    let mut renderer =
+        ZenoRenderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+
+    for hex in ["#808080FF", "#FF8000FF", "#0E0F11FF", "#4C8DFFFF"] {
+        let mut comp = Composition::new(64, 64, 30.0, 1.0);
+        comp.layers.push(Layer::new(
+            LayerId::new(),
+            "Fill",
+            LayerContent::Shape(ShapeContent {
+                geometry: ShapeGeometry::Rectangle {
+                    size: Property::constant(Vec2::new(64.0, 64.0)),
+                },
+                fill: Some(Fill::Solid(Property::constant(Color::from_hex(hex).unwrap()))),
+                stroke: None,
+            }),
+        ));
+        let image = renderer.render_to_image(&gpu.device, &gpu.queue, &comp, 0.0, 64, 64);
+        let got = image.get_pixel(32, 32);
+        let want = Color::from_hex(hex).unwrap().to_u8_array();
+        for c in 0..3 {
+            assert!(
+                (got[c] as i32 - want[c] as i32).abs() <= 1,
+                "{hex}: rendered {:?}, expected {:?}",
+                got,
+                want
+            );
+        }
+    }
+}

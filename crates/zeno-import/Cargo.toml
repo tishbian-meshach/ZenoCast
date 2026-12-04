@@ -25,3 +25,7 @@ path = "../../tests/importers_test.rs"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "aep_samples_test"
+path = "../../tests/aep_samples_test.rs"

@@ -6,16 +6,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::{App, Frame};
-use egui::{vec2, CentralPanel, Context};
+use egui::{CentralPanel, Context};
 use egui_dock::{DockArea, DockState};
 use tracing::info;
 
 use crate::data_panel::DataPanelState;
 use crate::dock::{create_default_live_layout, StudioTab, StudioTabViewer};
-use crate::editor::{
-    ui_assets_panel, ui_canvas, ui_layers_panel, ui_properties_panel, ui_timeline, LeftTab,
-    OverlayEditor, TimelineMode,
-};
+use crate::editor::OverlayEditor;
 use crate::hotkey_registry::{ActionId, KeyCombo, RebindTarget};
 use crate::project::{Autosaver, Project, SceneDefinition, SourceDefinition};
 use crate::source_dialog::{SourceDialogAction, SourceDialogState};
@@ -170,8 +167,6 @@ pub struct ZenocastApp {
     pub studio_mode: bool,
     /// Motion graphics overlay editor state (Edit Overlay mode)
     pub overlay_editor: OverlayEditor,
-    /// Timeline mode (DopeSheet vs CurveEditor)
-    pub timeline_mode: TimelineMode,
     /// Esports fast data control state (Data Control mode)
     pub data_panel_state: DataPanelState,
     /// Shared live data store
@@ -340,7 +335,6 @@ impl ZenocastApp {
             preview_scaling_mode: crate::project::PreviewScalingMode::ScaleToWindow,
             app_mode: AppMode::LiveStudio,
             overlay_editor: OverlayEditor::default(),
-            timeline_mode: TimelineMode::DopeSheet,
             data_panel_state: DataPanelState::default(),
             data_store: shared_store.clone(),
             control_state: Arc::new(ControlState::new(shared_store)),
@@ -386,8 +380,33 @@ impl ZenocastApp {
                 let _ = app.open_project_from_path(path);
             }
         }
+        // `zenocast <file>`: open a project, graphic or After Effects project (also what a
+        // file association passes).
+        if let Some(arg) = std::env::args_os().nth(1) {
+            app.open_path(std::path::Path::new(&arg));
+        }
 
         app
+    }
+
+    /// Opens a file by its extension: `.arxproj` show, `.arx` graphic, `.aep` After Effects
+    /// project, Lottie `.json` or Photoshop `.psd`.
+    pub fn open_path(&mut self, path: &std::path::Path) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "arxproj" => self.open_project_with_feedback(path.to_path_buf()),
+            "arx" => self.open_graphic(path),
+            "aep" => self.import_aep(path),
+            "json" | "psd" => self.import_graphic(path),
+            _ => self.toasts.error(
+                "Unsupported file",
+                Some(format!("Zenocast cannot open {}", path.display())),
+            ),
+        }
     }
 
     /// Initializes a headless studio instance without GPU surface bindings.
@@ -455,7 +474,6 @@ impl ZenocastApp {
             preview_scaling_mode: crate::project::PreviewScalingMode::ScaleToWindow,
             app_mode: AppMode::LiveStudio,
             overlay_editor: OverlayEditor::default(),
-            timeline_mode: TimelineMode::DopeSheet,
             data_panel_state: DataPanelState::default(),
             data_store: shared_store.clone(),
             control_state: Arc::new(ControlState::new(shared_store)),
@@ -2636,19 +2654,12 @@ impl ZenocastApp {
             }
             ActionId::AddTextLayer => {
                 if self.app_mode == AppMode::EditOverlay {
-                    let count = self.overlay_editor.composition.layers.len() + 1;
-                    self.overlay_editor
-                        .add_text_layer(&format!("Text Layer {}", count), "New Text");
+                    self.overlay_editor.tool = crate::editor::state::Tool::Text;
                 }
             }
             ActionId::AddShapeLayer => {
                 if self.app_mode == AppMode::EditOverlay {
-                    let count = self.overlay_editor.composition.layers.len() + 1;
-                    self.overlay_editor.add_shape_layer(
-                        &format!("Shape Layer {}", count),
-                        zeno_core::Vec2::new(400.0, 80.0),
-                        zeno_core::Color::rgba(0.1, 0.1, 0.1, 0.9),
-                    );
+                    self.overlay_editor.tool = crate::editor::state::Tool::Rectangle;
                 }
             }
             ActionId::AddCameraLayer => {
@@ -2669,22 +2680,18 @@ impl ZenocastApp {
             }
             ActionId::DeleteLayer => {
                 if self.app_mode == AppMode::EditOverlay {
-                    self.overlay_editor.delete_selected_layer();
+                    self.overlay_editor.delete_selection();
                 }
             }
             ActionId::GroupLayers | ActionId::UngroupLayers => {}
             ActionId::AddKeyframe => {
                 if self.app_mode == AppMode::EditOverlay {
-                    self.overlay_editor
-                        .add_opacity_keyframe(1.0, zeno_core::Easing::Linear);
+                    self.overlay_editor.toggle_key_on_focused_property();
                 }
             }
             ActionId::DeleteKeyframe => {
                 if self.app_mode == AppMode::EditOverlay {
-                    if let Some(sel) = self.overlay_editor.selected_keyframe.clone() {
-                        self.overlay_editor
-                            .delete_keyframe(sel.layer_id, sel.property, sel.time);
-                    }
+                    self.overlay_editor.delete_selection();
                 }
             }
             ActionId::PlayPauseTimeline => {
@@ -2729,28 +2736,14 @@ impl ZenocastApp {
             }
             ActionId::SetInMarker => {
                 if self.app_mode == AppMode::EditOverlay {
-                    let t = self.overlay_editor.clock.time();
-                    self.overlay_editor.markers.retain(|m| m.name != "In");
-                    self.overlay_editor
-                        .markers
-                        .push(crate::editor::TimelineMarker {
-                            time_seconds: t,
-                            name: "In".into(),
-                            comment: None,
-                        });
+                    let e = &mut self.overlay_editor;
+                    e.timeline.work_area.0 = e.clock.time().min(e.timeline.work_area.1);
                 }
             }
             ActionId::SetOutMarker => {
                 if self.app_mode == AppMode::EditOverlay {
-                    let t = self.overlay_editor.clock.time();
-                    self.overlay_editor.markers.retain(|m| m.name != "Out");
-                    self.overlay_editor
-                        .markers
-                        .push(crate::editor::TimelineMarker {
-                            time_seconds: t,
-                            name: "Out".into(),
-                            comment: None,
-                        });
+                    let e = &mut self.overlay_editor;
+                    e.timeline.work_area.1 = e.clock.time().max(e.timeline.work_area.0);
                 }
             }
             ActionId::AddMarker => {
@@ -2766,7 +2759,17 @@ impl ZenocastApp {
                         });
                 }
             }
-            ActionId::ZoomTimelineIn | ActionId::ZoomTimelineOut | ActionId::FitTimeline => {}
+            ActionId::ZoomTimelineIn => {
+                let tl = &mut self.overlay_editor.timeline;
+                tl.px_per_sec = (tl.px_per_sec * 1.4).min(4000.0);
+            }
+            ActionId::ZoomTimelineOut => {
+                let tl = &mut self.overlay_editor.timeline;
+                tl.px_per_sec = (tl.px_per_sec / 1.4).max(8.0);
+            }
+            ActionId::FitTimeline => {
+                self.overlay_editor.timeline.fit = true;
+            }
             ActionId::ZoomCanvasIn => {
                 if self.app_mode == AppMode::EditOverlay {
                     self.overlay_editor.zoom = (self.overlay_editor.zoom * 1.25).min(8.0);
@@ -2785,18 +2788,25 @@ impl ZenocastApp {
             }
             ActionId::FitCanvas => {
                 if self.app_mode == AppMode::EditOverlay {
-                    self.overlay_editor.zoom = 1.0;
+                    self.overlay_editor.fit_view = true;
                 }
             }
             ActionId::ToggleCurveEditor => {
                 if self.app_mode == AppMode::EditOverlay {
-                    self.timeline_mode = match self.timeline_mode {
-                        TimelineMode::DopeSheet => TimelineMode::CurveEditor,
-                        TimelineMode::CurveEditor => TimelineMode::DopeSheet,
-                    };
+                    let tl = &mut self.overlay_editor.timeline;
+                    tl.graph = !tl.graph;
                 }
             }
-            ActionId::ToolSelect | ActionId::ToolPan => {}
+            ActionId::ToolSelect => {
+                if self.app_mode == AppMode::EditOverlay {
+                    self.overlay_editor.tool = crate::editor::state::Tool::Select;
+                }
+            }
+            ActionId::ToolPan => {
+                if self.app_mode == AppMode::EditOverlay {
+                    self.overlay_editor.tool = crate::editor::state::Tool::Hand;
+                }
+            }
             ActionId::ModeLiveStudio => {
                 self.app_mode = AppMode::LiveStudio;
             }
@@ -3243,74 +3253,15 @@ impl ZenocastApp {
                     }
                 }
                 AppMode::EditOverlay => {
-                    // Fixed-rect layout: every panel gets an exact rectangle and clips to it,
-                    // so wide content can never push a panel off screen.
                     let outer = ui.available_rect_before_wrap();
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new().max_rect(outer.shrink(6.0)),
+                    );
+                    crate::editor::workspace::ui_workspace(&mut self.overlay_editor, &mut child);
                     ui.allocate_rect(outer, egui::Sense::hover());
-                    let full = outer.shrink(6.0);
-                    let gap = 6.0;
-                    let top_h = ((full.height() - gap) * 0.66).max(200.0);
-                    let left_w = 260.0_f32.min(full.width() * 0.22);
-                    let right_w = 340.0_f32.min(full.width() * 0.28);
-                    let top = egui::Rect::from_min_size(full.min, vec2(full.width(), top_h));
-                    let left = egui::Rect::from_min_size(top.min, vec2(left_w, top_h));
-                    let right = egui::Rect::from_min_max(
-                        egui::pos2(top.max.x - right_w, top.min.y),
-                        top.max,
-                    );
-                    let center = egui::Rect::from_min_max(
-                        egui::pos2(left.max.x + gap, top.min.y),
-                        egui::pos2(right.min.x - gap, top.max.y),
-                    );
-                    let bottom = egui::Rect::from_min_max(
-                        egui::pos2(full.min.x, top.max.y + gap),
-                        full.max,
-                    );
-
-                    let panel = |ui: &mut egui::Ui, rect: egui::Rect, body: &mut dyn FnMut(&mut egui::Ui)| {
-                        ui.painter().rect(
-                            rect,
-                            egui::CornerRadius::same(6),
-                            crate::theme::SURFACE_1,
-                            egui::Stroke::new(1.0_f32, crate::theme::BORDER),
-                            egui::StrokeKind::Inside,
-                        );
-                        let inner = rect.shrink(8.0);
-                        let mut child = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(inner)
-                                .layout(egui::Layout::top_down(egui::Align::Min)),
-                        );
-                        child.set_clip_rect(inner.expand(2.0));
-                        body(&mut child);
-                    };
-
-                    panel(ui, left, &mut |ui: &mut egui::Ui| {
-                        ui.horizontal(|ui| {
-                            let mut tab = self.overlay_editor.active_left_tab;
-                            if crate::controls::segmented(
-                                ui,
-                                &mut tab,
-                                &[(LeftTab::Layers, "Layers"), (LeftTab::Assets, "Assets")],
-                            ) {
-                                self.overlay_editor.active_left_tab = tab;
-                            }
-                        });
-                        ui.add_space(6.0);
-                        match self.overlay_editor.active_left_tab {
-                            LeftTab::Layers => ui_layers_panel(&mut self.overlay_editor, ui),
-                            LeftTab::Assets => ui_assets_panel(&mut self.overlay_editor, ui),
-                        }
-                    });
-                    panel(ui, center, &mut |ui: &mut egui::Ui| {
-                        ui_canvas(&mut self.overlay_editor, ui);
-                    });
-                    panel(ui, right, &mut |ui: &mut egui::Ui| {
-                        ui_properties_panel(&mut self.overlay_editor, ui);
-                    });
-                    panel(ui, bottom, &mut |ui: &mut egui::Ui| {
-                        ui_timeline(&mut self.overlay_editor, &mut self.timeline_mode, ui);
-                    });
+                    if let Some(req) = self.overlay_editor.request.take() {
+                        self.handle_editor_request(req);
+                    }
                 }
                 AppMode::DataControl => self.draw_control_room(ui),
             });

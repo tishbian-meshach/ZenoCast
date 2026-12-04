@@ -111,7 +111,11 @@ impl AddLayerCommand {
 
 impl EditorCommand for AddLayerCommand {
     fn execute(&mut self, comp: &mut Composition) {
-        if let Some(layer) = self.layer.take() {
+        if let Some(mut layer) = self.layer.take() {
+            // New layers span the whole composition (Layer::new defaults to 0–10 s).
+            if layer.in_point_seconds == 0.0 && layer.out_point_seconds == 10.0 {
+                layer.out_point_seconds = comp.duration_seconds;
+            }
             let idx = self.index.min(comp.layers.len());
             comp.layers.insert(idx, layer);
         }
@@ -843,5 +847,37 @@ fn keyframes_or_constant<T: Clone>(kfs: Vec<Keyframe<T>>, last: T) -> zeno_core:
         zeno_core::Property::constant(last)
     } else {
         zeno_core::Property::keyframes(kfs)
+    }
+}
+
+/// Command: any edit, recorded as the composition before and after (timeline drags, value
+/// scrubs, keyframe edits). One instance per user gesture.
+pub struct SnapshotCommand {
+    before: Composition,
+    after: Composition,
+    description: String,
+}
+
+impl SnapshotCommand {
+    pub fn new(before: Composition, after: Composition, description: impl Into<String>) -> Self {
+        Self {
+            before,
+            after,
+            description: description.into(),
+        }
+    }
+}
+
+impl EditorCommand for SnapshotCommand {
+    fn execute(&mut self, comp: &mut Composition) {
+        *comp = self.after.clone();
+    }
+
+    fn undo(&mut self, comp: &mut Composition) {
+        *comp = self.before.clone();
+    }
+
+    fn description(&self) -> &str {
+        &self.description
     }
 }

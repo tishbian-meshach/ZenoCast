@@ -2,6 +2,7 @@
 //!
 //! Importers for external asset formats (Adobe Photoshop PSD, Lottie animations) into native `.arx` compositions.
 
+pub mod aep;
 pub mod error;
 pub mod lottie;
 pub mod psd;

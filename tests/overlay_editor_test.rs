@@ -249,7 +249,6 @@ fn test_layer_reordering_and_undo() {
 #[test]
 fn test_asset_import_keyframe_retiming_and_arx_roundtrip() {
     let mut editor = OverlayEditor::new(1920, 1080, 60.0, 10.0);
-    assert_eq!(editor.active_left_tab, zeno_ui::editor::LeftTab::Layers);
 
     // Create a real PNG image asset
     let temp = tempdir().unwrap();

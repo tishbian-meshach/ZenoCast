@@ -54,7 +54,7 @@ Complete keyboard shortcut reference for Zenocast Studio, modeled on OBS Studio 
 | Action | Default Shortcut | Global Eligible | Description |
 | --- | --- | :---: | --- |
 | Add Text Layer | `T` | — | Inserts a new vector text layer in overlay composition. |
-| Add Shape Layer | `R` | — | Inserts a new vector rectangle/shape layer. |
+| Add Shape Layer | `Q` | — | Inserts a new vector rectangle/shape layer. |
 | Add Camera Layer | `Shift+C` | — | Inserts 2.5D perspective camera layer. |
 | Add Particles Layer | `Shift+P` | — | Inserts GPU particle emitter layer. |
 | Delete selected layer | `Delete` | — | Deletes selected layer from timeline and canvas. |
@@ -73,6 +73,11 @@ Complete keyboard shortcut reference for Zenocast Studio, modeled on OBS Studio 
 | Zoom canvas out | `Ctrl+-` | — | Zooms out canvas viewport center. |
 | Reset canvas zoom to 100% | `Ctrl+0` | — | Resets canvas zoom factor to 1.0 (100%). |
 | Fit canvas to window | `Shift+1` | — | Centers and scales composition to fit viewport. |
+| Selection tool | `V` | — | Select and transform layers in the viewer. |
+| Hand tool | `H` | — | Pan the composition viewer. |
+| Zoom timeline in | `=` | — | Show more detail in the timeline. |
+| Zoom timeline out | `-` | — | Show more time in the timeline. |
+| Fit composition in timeline | `;` | — | Zoom the timeline to show the whole composition. |
 | Toggle Dope Sheet / Curve Editor view | `Shift+F3` | — | Switches between Dope Sheet and Bezier Curve Editor. |
 
 ## 5. Window, Panels, and Modes

@@ -27,6 +27,8 @@ pub enum PickPurpose {
     LinkSpreadsheet,
     OpenGraphic,
     ExportGraphic,
+    ImportAep,
+    ImportMedia,
 }
 
 /// Bundled graphic templates: next to the executable, or in the source tree when developing.
@@ -138,7 +140,18 @@ impl ZenocastApp {
         let spawned = std::thread::Builder::new()
             .name("zc-file-dialog".into())
             .spawn(move || {
-                let mut dialog = if matches!(purpose, PickPurpose::OpenGraphic | PickPurpose::ExportGraphic) {
+                let mut dialog = if purpose == PickPurpose::ImportAep {
+                    rfd::FileDialog::new()
+                        .add_filter("After Effects Project", &["aep"])
+                        .add_filter("All Files", &["*"])
+                } else if purpose == PickPurpose::ImportMedia {
+                    rfd::FileDialog::new()
+                        .add_filter(
+                            "Media",
+                            &["png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "webm", "wav", "mp3", "ttf", "otf"],
+                        )
+                        .add_filter("All Files", &["*"])
+                } else if matches!(purpose, PickPurpose::OpenGraphic | PickPurpose::ExportGraphic) {
                     rfd::FileDialog::new()
                         .add_filter("Zenocast Graphic", &["arx"])
                         .add_filter("All Files", &["*"])
@@ -162,7 +175,9 @@ impl ZenocastApp {
                     PickPurpose::OpenProject
                     | PickPurpose::ImportGraphic
                     | PickPurpose::LinkSpreadsheet
-                    | PickPurpose::OpenGraphic => dialog.pick_file(),
+                    | PickPurpose::OpenGraphic
+                    | PickPurpose::ImportAep
+                    | PickPurpose::ImportMedia => dialog.pick_file(),
                     PickPurpose::ExportGraphic => dialog.set_file_name(&graphic_name).save_file(),
                     PickPurpose::SaveProjectAs => dialog.set_file_name(&file_name).save_file(),
                 };
@@ -272,6 +287,72 @@ impl ZenocastApp {
         self.spawn_pick(PickPurpose::LinkSpreadsheet);
     }
 
+    /// Runs a file action requested by the Overlay Editor's panels.
+    pub fn handle_editor_request(&mut self, req: crate::editor::state::EditorRequest) {
+        use crate::editor::state::EditorRequest as R;
+        self.spawn_pick(match req {
+            R::ImportAep => PickPurpose::ImportAep,
+            R::OpenGraphic => PickPurpose::OpenGraphic,
+            R::ExportGraphic => PickPurpose::ExportGraphic,
+            R::ImportLottiePsd => PickPurpose::ImportGraphic,
+            R::ImportMedia => PickPurpose::ImportMedia,
+        });
+    }
+
+    /// Opens an After Effects project: every composition goes to the Project panel and the
+    /// first (or largest) one opens in the editor.
+    pub fn import_aep(&mut self, path: &std::path::Path) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.toasts.error("Could not read the file", Some(e.to_string()));
+                return;
+            }
+        };
+        match zeno_import::aep::import_project(&bytes) {
+            Ok(project) if !project.compositions.is_empty() => {
+                let mut comps = project.compositions;
+                // Open the composition with the most layers first (usually the main one).
+                comps.sort_by_key(|c| std::cmp::Reverse(c.composition.layers.len()));
+                let first = comps.remove(0);
+                let mut editor = crate::editor::state::OverlayEditor::new(
+                    first.composition.width,
+                    first.composition.height,
+                    first.composition.frames_per_second,
+                    first.composition.duration_seconds,
+                );
+                editor.name = first.name;
+                editor.composition = first.composition;
+                editor.project = comps
+                    .into_iter()
+                    .map(|c| crate::editor::state::ProjectComp {
+                        name: c.name,
+                        composition: c.composition,
+                    })
+                    .collect();
+                self.overlay_editor = editor;
+                self.overlay_live.cue = None;
+                self.app_mode = AppMode::EditOverlay;
+                let notes = if project.warnings.is_empty() {
+                    None
+                } else {
+                    Some(project.warnings.join("\n"))
+                };
+                self.toasts.success(
+                    format!(
+                        "Opened {} ({} composition{})",
+                        path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(),
+                        self.overlay_editor.project.len() + 1,
+                        if self.overlay_editor.project.is_empty() { "" } else { "s" }
+                    ),
+                    notes,
+                );
+            }
+            Ok(_) => self.toasts.error("That project has no compositions", None),
+            Err(e) => self.toasts.error("Could not open the After Effects project", Some(e)),
+        }
+    }
+
     /// Opens a `.arx` graphic (e.g. a bundled template) in the Overlay Editor.
     pub fn open_graphic(&mut self, path: &std::path::Path) {
         match crate::editor::state::OverlayEditor::load_from_arx(path) {
@@ -330,7 +411,7 @@ impl ZenocastApp {
         }
     }
 
-    fn open_project_with_feedback(&mut self, path: PathBuf) {
+    pub(crate) fn open_project_with_feedback(&mut self, path: PathBuf) {
         match self.open_project_from_path(path.clone()) {
             Ok(()) => {
                 self.mark_project_saved();
@@ -363,6 +444,14 @@ impl ZenocastApp {
                 PickPurpose::LinkSpreadsheet => self.link_data_feed(path),
                 PickPurpose::OpenGraphic => self.open_graphic(&path),
                 PickPurpose::ExportGraphic => self.export_graphic(&path),
+                PickPurpose::ImportAep => self.import_aep(&path),
+                PickPurpose::ImportMedia => {
+                    if self.overlay_editor.import_asset(&path).is_some() {
+                        self.toasts.success("Imported to the project", None);
+                    } else {
+                        self.toasts.error("Could not import that file", None);
+                    }
+                }
             }
         }
     }

@@ -42,7 +42,6 @@ fn create_test_app() -> ZenocastApp {
         source_warning_message: None,
         app_mode: zeno_ui::app::AppMode::LiveStudio,
         overlay_editor: zeno_ui::OverlayEditor::default(),
-        timeline_mode: zeno_ui::editor::TimelineMode::DopeSheet,
         data_panel_state: zeno_ui::DataPanelState::default(),
         data_store: Arc::new(zeno_data::DataStore::new()),
         control_state: Arc::new(zeno_control::ControlState::new(Arc::new(
@@ -160,51 +159,38 @@ fn test_mode_switching_and_overlay_clicks() {
         |ctx| app.update_ui(ctx),
     );
 
-    // 3. Click "+ Text" directly through UI interaction in EditOverlay mode
-    // Toolbar button "+ Text" is the first icon in the Layers panel toolbar
-    let click_pos = egui::pos2(28.0, 117.0);
-    let _ = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1440.0, 900.0),
-            )),
-            events: vec![
-                egui::Event::PointerMoved(click_pos),
-                egui::Event::PointerButton {
-                    pos: click_pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
+    // 3. Pick the Text tool in the toolbar, then click in the viewer to place a text layer.
+    let mut click = |pos: egui::Pos2| {
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440.0, 900.0),
+                    )),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
                 },
-            ],
-            ..Default::default()
-        },
-        |ctx| app.update_ui(ctx),
-    );
+                |ctx| app.update_ui(ctx),
+            );
+        }
+    };
+    click(egui::pos2(123.0, 71.0));
+    click(egui::pos2(700.0, 330.0));
 
-    let _ = ctx.run(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1440.0, 900.0),
-            )),
-            events: vec![egui::Event::PointerButton {
-                pos: click_pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            ..Default::default()
-        },
-        |ctx| app.update_ui(ctx),
-    );
-
-    // Verify "+ Text" was clicked and layer was added
+    // Verify the text layer was placed
     assert_eq!(
         app.overlay_editor.composition.layers.len(),
         1,
-        "Clicking '+ Text' button in EditOverlay mode must add a new layer"
+        "Clicking in the viewer with the Text tool must add a text layer"
     );
 
     // 4. Switch to DataControl mode

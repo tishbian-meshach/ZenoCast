@@ -121,6 +121,36 @@ pub fn graphics_font(family: &str, weight: u16, em_px: f32) -> FontId {
     FontId::new((em_px * 1.21).max(1.0), FontFamily::Name(face.into()))
 }
 
+/// After Effects' blue for scrubbable values, timecode and the work area.
+pub const VALUE_BLUE: Color32 = Color32::from_rgb(0x4C, 0x9A, 0xFF);
+
+/// Timeline label colours (After Effects order: None, Red, Yellow, Aqua, Pink, Lavender,
+/// Peach, Sea Foam, Blue, Green, Purple, Orange, Brown, Fuchsia, Cyan, Sandstone, Dark Green).
+pub const LABEL_COLORS: [Color32; 17] = [
+    Color32::from_rgb(0x55, 0x58, 0x60),
+    Color32::from_rgb(0xB5, 0x38, 0x38),
+    Color32::from_rgb(0xE4, 0xD8, 0x4C),
+    Color32::from_rgb(0xA9, 0xCB, 0xC7),
+    Color32::from_rgb(0xE5, 0xBC, 0xC9),
+    Color32::from_rgb(0xA9, 0xA9, 0xCA),
+    Color32::from_rgb(0xE7, 0xC1, 0x9E),
+    Color32::from_rgb(0xB3, 0xC7, 0xB3),
+    Color32::from_rgb(0x67, 0x7D, 0xE0),
+    Color32::from_rgb(0x4A, 0xA4, 0x4C),
+    Color32::from_rgb(0x8E, 0x2C, 0x9A),
+    Color32::from_rgb(0xE8, 0x92, 0x0D),
+    Color32::from_rgb(0x7F, 0x45, 0x2A),
+    Color32::from_rgb(0xF4, 0x6D, 0xD6),
+    Color32::from_rgb(0x3D, 0xA2, 0xA5),
+    Color32::from_rgb(0xA8, 0x96, 0x77),
+    Color32::from_rgb(0x1E, 0x40, 0x1E),
+];
+
+/// Label colour for a layer label index.
+pub fn label_color(label: u8) -> Color32 {
+    LABEL_COLORS[(label as usize).min(LABEL_COLORS.len() - 1)]
+}
+
 /// Straight-alpha RGBA (0..1) to `Color32`.
 pub fn rgba_to_egui(c: [f32; 4]) -> Color32 {
     let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;

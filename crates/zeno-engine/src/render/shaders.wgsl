@@ -49,21 +49,32 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     return out;
 }
 
+// Layer colours are authored in sRGB (hex pickers, After Effects, Lottie); the target is an
+// sRGB texture that encodes on write, so decode them to linear before compositing.
+fn srgb_to_linear(c: vec4<f32>) -> vec4<f32> {
+    let x = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = x / 12.92;
+    let hi = pow((x + 0.055) / 1.055, vec3<f32>(2.4));
+    return vec4<f32>(select(hi, lo, x <= vec3<f32>(0.04045)), c.a);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let mode = u32(round(layer.params.x));
     let opacity = layer.params.y;
     
     var base_color: vec4<f32>;
+    let color = srgb_to_linear(layer.color);
+    let color_end = srgb_to_linear(layer.gradient_color_end);
     
     if mode == 0u {
         // Solid color rectangle
-        base_color = layer.color;
+        base_color = color;
     } else if mode == 1u {
         // Textured image or rasterized text quad
         let sampled = textureSample(t_diffuse, s_diffuse, in.uv);
         // Modulate with layer tint color
-        base_color = sampled * layer.color;
+        base_color = sampled * color;
     } else if mode == 2u {
         // Linear gradient
         let start = layer.gradient_start;
@@ -74,9 +85,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         if len_sq > 0.0001 {
             t = clamp(dot(in.uv - start, dir) / len_sq, 0.0, 1.0);
         }
-        base_color = mix(layer.color, layer.gradient_color_end, t);
+        base_color = mix(color, color_end, t);
     } else {
-        base_color = layer.color;
+        base_color = color;
     }
     
     // Apply master layer opacity

@@ -19,22 +19,6 @@ use crate::editor::command::{
     ReorderLayerCommand, SetKeyframeEasingCommand, SetTransformCommand,
 };
 
-/// Active tab in the overlay editor left sidebar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LeftTab {
-    #[default]
-    Layers,
-    Assets,
-}
-
-/// Selection reference to an animated keyframe.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SelectedKeyframe {
-    pub layer_id: LayerId,
-    pub property: AnimProperty,
-    pub time: f64,
-}
-
 /// Timeline marker for synchronization and section tagging.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimelineMarker {
@@ -63,26 +47,98 @@ pub struct OverlayEditor {
     pub live_texture: Option<egui::TextureId>,
     /// Canvas viewport pan offset in pixels
     pub pan: Vec2,
-    /// Whether the Bezier Curve Editor is active
-    pub curve_editor_open: bool,
-    /// Active curve property identifier (e.g., "position.y", "opacity")
-    pub active_curve_property: Option<String>,
-    /// Bezier control handle 1 (normalized 0..1)
-    pub curve_c1: Vec2,
-    /// Bezier control handle 2 (normalized 0..1)
-    pub curve_c2: Vec2,
     /// Name of active overlay
     pub name: String,
     /// Interactive on-canvas transform gizmo state
     pub transform_gizmo_state: crate::transform_gizmo::TransformGizmoState,
-    /// Active tab in the left sidebar
-    pub active_left_tab: LeftTab,
     /// Raw embedded asset payload bytes keyed by relative container path (e.g. "assets/image.png")
     pub asset_bytes: HashMap<String, Vec<u8>>,
     /// Native asset pixel dimensions (width, height)
     pub asset_dimensions: HashMap<AssetId, (u32, u32)>,
-    /// Currently selected keyframe in the dope sheet
-    pub selected_keyframe: Option<SelectedKeyframe>,
+    /// Active tool in the composition viewer.
+    pub tool: Tool,
+    /// Timeline view state (zoom, scroll, twirled layers, selected keyframes).
+    pub timeline: TimelineView,
+    /// Other compositions of the open project (e.g. from an After Effects file).
+    pub project: Vec<ProjectComp>,
+    /// Composition before the current gesture, for one undo step per gesture.
+    edit_before: Option<Composition>,
+    /// File action the app should run (opens a native dialog).
+    pub request: Option<EditorRequest>,
+    /// Fit the composition in the viewer on the next frame.
+    pub fit_view: bool,
+}
+
+/// File actions requested from the editor's panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorRequest {
+    ImportAep,
+    OpenGraphic,
+    ExportGraphic,
+    ImportLottiePsd,
+    ImportMedia,
+}
+
+/// Composition viewer tools (After Effects shortcuts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tool {
+    #[default]
+    Select,
+    Hand,
+    Zoom,
+    Text,
+    Rectangle,
+    Ellipse,
+}
+
+/// A keyframe in the timeline selection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeyRef {
+    pub layer: LayerId,
+    pub prop: crate::editor::props::PropKey,
+    pub time: f64,
+}
+
+/// Timeline panel state.
+#[derive(Debug, Clone)]
+pub struct TimelineView {
+    /// Horizontal zoom.
+    pub px_per_sec: f32,
+    /// First visible time.
+    pub scroll_secs: f64,
+    /// Layers whose property groups are twirled open.
+    pub expanded: std::collections::HashSet<LayerId>,
+    pub selected_keys: Vec<KeyRef>,
+    /// Graph editor instead of layer bars.
+    pub graph: bool,
+    /// Property shown in the graph editor.
+    pub graph_prop: Option<(LayerId, crate::editor::props::PropKey)>,
+    /// Work area (render / preview range) in seconds.
+    pub work_area: (f64, f64),
+    /// Fit the composition duration to the track width on the next frame.
+    pub fit: bool,
+}
+
+impl Default for TimelineView {
+    fn default() -> Self {
+        Self {
+            px_per_sec: 160.0,
+            scroll_secs: 0.0,
+            expanded: Default::default(),
+            selected_keys: Vec::new(),
+            graph: false,
+            graph_prop: None,
+            work_area: (0.0, f64::MAX),
+            fit: true,
+        }
+    }
+}
+
+/// A composition in the project panel that is not the one being edited.
+#[derive(Clone)]
+pub struct ProjectComp {
+    pub name: String,
+    pub composition: Composition,
 }
 
 impl Default for OverlayEditor {
@@ -107,17 +163,100 @@ impl OverlayEditor {
             zoom: 1.0,
             live_texture: None,
             pan: Vec2::ZERO,
-            curve_editor_open: false,
-            active_curve_property: Some("opacity".into()),
-            curve_c1: Vec2::new(0.42, 0.0),
-            curve_c2: Vec2::new(0.58, 1.0),
             name: "Untitled Overlay".into(),
             transform_gizmo_state: crate::transform_gizmo::TransformGizmoState::default(),
-            active_left_tab: LeftTab::Layers,
             asset_bytes: HashMap::new(),
             asset_dimensions: HashMap::new(),
-            selected_keyframe: None,
+            tool: Tool::Select,
+            timeline: TimelineView::default(),
+            project: Vec::new(),
+            edit_before: None,
+            request: None,
+            fit_view: true,
         }
+    }
+
+    /// Starts a gesture: later edits until [`Self::end_edit`] become one undo step.
+    pub fn begin_edit(&mut self) {
+        if self.edit_before.is_none() {
+            self.edit_before = Some(self.composition.clone());
+        }
+    }
+
+    /// Ends the gesture, recording it if anything changed.
+    pub fn end_edit(&mut self, description: &str) {
+        if let Some(before) = self.edit_before.take() {
+            if before != self.composition {
+                let after = self.composition.clone();
+                self.history.execute(
+                    Box::new(crate::editor::command::SnapshotCommand::new(
+                        before,
+                        after,
+                        description,
+                    )),
+                    &mut self.composition,
+                );
+            }
+        }
+    }
+
+    /// Deletes the selected keyframes, or the selected layer when no keyframe is selected.
+    pub fn delete_selection(&mut self) {
+        if !self.timeline.selected_keys.is_empty() {
+            let keys = std::mem::take(&mut self.timeline.selected_keys);
+            self.edit("Delete Keyframes", |c| {
+                for k in &keys {
+                    if let Some(l) = c.layers.iter_mut().find(|l| l.id == k.layer) {
+                        crate::editor::props::remove_keyframe(l, k.prop, k.time);
+                    }
+                }
+            });
+        } else if let Some(id) = self.selected_layer_id.take() {
+            self.edit("Delete Layer", |c| {
+                c.layers.retain(|l| l.id != id);
+                for l in c.layers.iter_mut() {
+                    if l.parent == Some(id) {
+                        l.parent = None;
+                    }
+                }
+            });
+        }
+    }
+
+    /// Adds or removes a keyframe at the current time on the property shown in the graph
+    /// editor (or the selected layer's Position).
+    pub fn toggle_key_on_focused_property(&mut self) {
+        let time = self.clock.time();
+        let target = self.timeline.graph_prop.or_else(|| {
+            self.selected_layer_id
+                .map(|l| (l, crate::editor::props::PropKey::Position))
+        });
+        if let Some((lid, key)) = target {
+            self.edit("Keyframe", |c| {
+                if let Some(l) = c.layers.iter_mut().find(|l| l.id == lid) {
+                    crate::editor::props::toggle_key_at(l, key, time);
+                }
+            });
+        }
+    }
+
+    /// Abandons the gesture, restoring the composition from before it.
+    pub fn cancel_edit(&mut self) {
+        if let Some(before) = self.edit_before.take() {
+            self.composition = before;
+        }
+    }
+
+    /// One-shot edit recorded as one undo step.
+    pub fn edit(&mut self, description: &str, f: impl FnOnce(&mut Composition)) {
+        self.begin_edit();
+        f(&mut self.composition);
+        self.end_edit(description);
+    }
+
+    /// Layer by id.
+    pub fn layer_mut(&mut self, id: LayerId) -> Option<&mut zeno_engine::Layer> {
+        self.composition.layers.iter_mut().find(|l| l.id == id)
     }
 
     /// Adds a new editable text layer to the composition with undo support.
@@ -426,11 +565,6 @@ impl OverlayEditor {
     pub fn delete_keyframe(&mut self, layer_id: LayerId, prop: AnimProperty, time: f64) -> bool {
         let cmd = DeleteKeyframeCommand::new(layer_id, prop, time);
         self.history.execute(Box::new(cmd), &mut self.composition);
-        if let Some(ref sel) = self.selected_keyframe {
-            if sel.layer_id == layer_id && sel.property == prop && (sel.time - time).abs() < 1e-3 {
-                self.selected_keyframe = None;
-            }
-        }
         true
     }
 
@@ -444,14 +578,6 @@ impl OverlayEditor {
     ) -> bool {
         let cmd = MoveKeyframeCommand::new(layer_id, prop, old_time, new_time);
         self.history.execute(Box::new(cmd), &mut self.composition);
-        if let Some(ref mut sel) = self.selected_keyframe {
-            if sel.layer_id == layer_id
-                && sel.property == prop
-                && (sel.time - old_time).abs() < 1e-3
-            {
-                sel.time = new_time;
-            }
-        }
         true
     }
 
